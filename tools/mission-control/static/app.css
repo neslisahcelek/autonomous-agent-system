@@ -633,6 +633,26 @@ code {
   background: var(--surface);
 }
 
+.staging-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+  margin-block-start: 0.25rem;
+}
+
+.publish-status-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.dialog-checks {
+  display: grid;
+  gap: 0.5rem;
+  margin-block-end: 1rem;
+}
+
 @container (width >= 420px) {
   .staging-card:has(> video) {
     grid-template-columns: minmax(150px, 210px) 1fr;

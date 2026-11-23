@@ -341,6 +341,17 @@ def _collect_staging_items(project_root: Path, project_id: str) -> list[dict[str
     staging_root = project_root / "staging" / "pending_review"
     if not staging_root.is_dir() or _is_reparse_or_symlink(staging_root):
         return []
+    queue_root = project_root / "staging" / "approved_queue"
+    ledger_episodes: dict[str, Any] = {}
+    ledger_raw = _safe_read_text(project_root / "staging" / "published_ledger.json")
+    if ledger_raw:
+        try:
+            parsed_ledger = json.loads(ledger_raw)
+            if isinstance(parsed_ledger, dict) and isinstance(parsed_ledger.get("episodes"), dict):
+                ledger_episodes = parsed_ledger["episodes"]
+        except json.JSONDecodeError:
+            pass
+
     items: list[dict[str, Any]] = []
     try:
         children = sorted(staging_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -383,6 +394,32 @@ def _collect_staging_items(project_root: Path, project_id: str) -> list[dict[str
         preview_urls = [f"/media/{project_id}/{sub.name}/{img.name}" for img in imgs[:4]]
         size_bytes = int(summary_data.get("size_bytes") or (mp4s[0].stat().st_size if mp4s else 0))
 
+        queued = False
+        queued_platforms: list[str] = []
+        queued_dry_run = False
+        ticket_raw = _safe_read_text(queue_root / f"{sub.name}.json")
+        if ticket_raw:
+            try:
+                ticket_obj = json.loads(ticket_raw)
+                if isinstance(ticket_obj, dict):
+                    queued = True
+                    queued_platforms = [str(p) for p in ticket_obj.get("platforms", [])]
+                    queued_dry_run = bool(ticket_obj.get("dryRun", False))
+            except json.JSONDecodeError:
+                pass
+
+        ep_ledger = ledger_episodes.get(sub.name) if isinstance(ledger_episodes.get(sub.name), dict) else {}
+        raw_plats = ep_ledger.get("platforms") if isinstance(ep_ledger.get("platforms"), dict) else {}
+        publish_status: dict[str, dict[str, Any]] = {}
+        for plat_key, plat_val in raw_plats.items():
+            if isinstance(plat_val, dict):
+                publish_status[str(plat_key)] = {
+                    "status": str(plat_val.get("status") or "unknown"),
+                    "url": str(plat_val.get("url") or ""),
+                    "message": COMMON.redact_secrets(str(plat_val.get("message") or "")),
+                    "timestamp": str(plat_val.get("timestamp") or ""),
+                }
+
         items.append(
             {
                 "id": sub.name,
@@ -394,9 +431,59 @@ def _collect_staging_items(project_root: Path, project_id: str) -> list[dict[str
                 "videoUrl": video_url,
                 "posterUrl": preview_urls[0] if preview_urls else "",
                 "previewUrls": preview_urls,
+                "queued": queued,
+                "queuedPlatforms": queued_platforms,
+                "queuedDryRun": queued_dry_run,
+                "publishStatus": publish_status,
             }
         )
     return items
+
+
+ALLOWED_PUBLISH_PLATFORMS = ("youtube", "tiktok", "instagram")
+SAFE_ITEM_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def write_staging_approval_ticket(
+    project_root: Path,
+    item_id: str,
+    platforms: list[str],
+    dry_run: bool = False,
+) -> tuple[int, dict[str, Any]]:
+    """Atomically write an operator-approved publish ticket into `staging/approved_queue/`."""
+    stop_info = COMMON.read_emergency_stop(project_root)
+    if stop_info:
+        return HTTPStatus.CONFLICT, {"error": "Emergency stop is active; clear stop before approving publish."}
+
+    if not SAFE_ITEM_ID_RE.fullmatch(item_id) or ".." in item_id:
+        return HTTPStatus.BAD_REQUEST, {"error": "Invalid staging itemId."}
+
+    staging_root = project_root / "staging" / "pending_review"
+    if not staging_root.is_dir() or _is_reparse_or_symlink(staging_root):
+        return HTTPStatus.NOT_FOUND, {"error": "Staging directory not found."}
+    item_dir = staging_root / item_id
+    if not item_dir.is_dir() or _is_reparse_or_symlink(item_dir):
+        return HTTPStatus.NOT_FOUND, {"error": "Staging item not found."}
+
+    clean_platforms = [p for p in dict.fromkeys(str(x).strip().lower() for x in platforms) if p in ALLOWED_PUBLISH_PLATFORMS]
+    if not clean_platforms:
+        return HTTPStatus.BAD_REQUEST, {"error": "At least one valid platform (youtube, tiktok, instagram) is required."}
+
+    queue_dir = project_root / "staging" / "approved_queue"
+    queue_dir.mkdir(parents=True, exist_ok=True)
+    ticket = {
+        "schemaVersion": "1.0",
+        "itemId": item_id,
+        "platforms": clean_platforms,
+        "dryRun": bool(dry_run),
+        "approvedAt": COMMON.utc_now_iso(),
+        "approvedVia": "mission-control",
+    }
+    ticket_path = queue_dir / f"{item_id}.json"
+    tmp_path = ticket_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(ticket, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp_path, ticket_path)
+    return HTTPStatus.OK, {"ok": True, "action": "staging-approve", "ticket": ticket}
 
 
 def build_snapshot(
@@ -779,7 +866,7 @@ class MissionControlHandler(BaseHTTPRequestHandler):
         if not self.server.control_enabled:
             self._reject_mutation()
             return
-        if path not in ("/api/emergency-stop", "/api/clear-stop"):
+        if path not in ("/api/emergency-stop", "/api/clear-stop", "/api/staging/approve"):
             self.send_error(HTTPStatus.NOT_FOUND, "Unknown control endpoint.")
             return
         if not self._validate_request_origin(is_api=True, is_mutation=True):
@@ -789,10 +876,32 @@ class MissionControlHandler(BaseHTTPRequestHandler):
         if body is None:
             return
 
+        registry = self.server.refresh_projects_if_changed()
         target_id = str(body.get("projectId") or self.server.default_project_id)
+
+        if path == "/api/staging/approve":
+            if not self.server.staging_media_enabled:
+                self.send_error(HTTPStatus.FORBIDDEN, "Staging media approval is disabled.")
+                return
+            if target_id not in registry:
+                self.send_error(HTTPStatus.NOT_FOUND, "Unknown projectId.")
+                return
+            item_id = str(body.get("itemId") or "").strip()
+            raw_plats = body.get("platforms")
+            platforms = raw_plats if isinstance(raw_plats, list) else list(ALLOWED_PUBLISH_PLATFORMS)
+            dry_run = bool(body.get("dryRun", False))
+            status_code, payload = write_staging_approval_ticket(
+                registry[target_id]["path"],
+                item_id=item_id,
+                platforms=platforms,
+                dry_run=dry_run,
+            )
+            self._send_json(status_code, payload)
+            return
+
         if target_id == "__all__":
-            targets = list(self.server.project_registry.keys())
-        elif target_id in self.server.project_registry:
+            targets = list(registry.keys())
+        elif target_id in registry:
             targets = [target_id]
         else:
             self.send_error(HTTPStatus.NOT_FOUND, "Unknown projectId.")
@@ -802,14 +911,14 @@ class MissionControlHandler(BaseHTTPRequestHandler):
             reason = str(body.get("reason") or "Stopped by operator via Mission Control.")
             results = {}
             for pid in targets:
-                root = self.server.project_registry[pid]["path"]
+                root = registry[pid]["path"]
                 results[pid] = COMMON.write_emergency_stop(root, reason=reason)
             self._send_json(HTTPStatus.OK, {"ok": True, "action": "emergency-stop", "results": results})
             return
 
         cleared = {}
         for pid in targets:
-            root = self.server.project_registry[pid]["path"]
+            root = registry[pid]["path"]
             cleared[pid] = COMMON.clear_emergency_stop(root)
         self._send_json(HTTPStatus.OK, {"ok": True, "action": "clear-stop", "cleared": cleared})
 

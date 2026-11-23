@@ -236,6 +236,23 @@
     </form>
   </dialog>
 
+  <dialog id="approve-publish-dialog" aria-labelledby="approve-publish-title">
+    <h2 id="approve-publish-title">Onayla ve Yayın Kuyruğuna Al</h2>
+    <p id="approve-publish-desc" class="dialog-desc">
+      Seçili video, yereldeki yayıncı servis (<code>publish_worker.py</code>) tarafından seçtiğiniz resmî API platformlarına dağıtılacaktır.
+    </p>
+    <div class="dialog-checks">
+      <label class="toggle-label"><input type="checkbox" id="pub-plat-youtube" checked><span>YouTube Shorts</span></label>
+      <label class="toggle-label"><input type="checkbox" id="pub-plat-tiktok" checked><span>TikTok</span></label>
+      <label class="toggle-label"><input type="checkbox" id="pub-plat-instagram" checked><span>Instagram Reels</span></label>
+      <label class="toggle-label"><input type="checkbox" id="pub-dry-run"><span>Dry-Run (API çağrısı yapmadan test et)</span></label>
+    </div>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="btn" autofocus>Vazgeç</button>
+      <button value="confirm-approve" class="btn btn-primary">Onayla &amp; Yayınla</button>
+    </form>
+  </dialog>
+
   <footer class="footer">
     <span>Tailnet Loopback (127.0.0.1) · Sıfır Dış Bağımlılık · Secret Maskeleme Aktif</span>
     <span id="project-path-footer" class="mono-muted"></span>

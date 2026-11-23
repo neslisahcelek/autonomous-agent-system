@@ -431,6 +431,71 @@ class TestMissionControlServer(unittest.TestCase):
                 srv.server_close()
                 srv_thread.join(timeout=2)
 
+            # 3. Staging approval endpoint (POST /api/staging/approve)
+            pub_srv = MC.MissionControlServer(
+                ("127.0.0.1", 0),
+                project_registry=MC.resolve_project_registry(config_path=str(cfg_file)),
+                projects_config_path=str(cfg_file),
+                control_enabled=True,
+                staging_media_enabled=True,
+            )
+            pub_thread = threading.Thread(target=pub_srv.serve_forever, daemon=True)
+            pub_thread.start()
+            try:
+                # Reject path traversal itemId -> 400
+                conn = http.client.HTTPConnection("127.0.0.1", pub_srv.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    "/api/staging/approve",
+                    body=json.dumps({"projectId": "alpha", "itemId": "../evil", "platforms": ["youtube"]}),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Sec-Fetch-Site": "same-origin",
+                        "X-Mission-Control-Action": "1",
+                    },
+                )
+                r_bad_item = conn.getresponse()
+                r_bad_item.read()
+                conn.close()
+                self.assertEqual(r_bad_item.status, 400)
+
+                # Valid approval -> 200 and writes staging/approved_queue/sample_01.json
+                conn = http.client.HTTPConnection("127.0.0.1", pub_srv.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    "/api/staging/approve",
+                    body=json.dumps(
+                        {
+                            "projectId": "alpha",
+                            "itemId": "sample_01",
+                            "platforms": ["youtube", "tiktok"],
+                            "dryRun": True,
+                        }
+                    ),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Sec-Fetch-Site": "same-origin",
+                        "X-Mission-Control-Action": "1",
+                    },
+                )
+                r_ok = conn.getresponse()
+                r_ok.read()
+                conn.close()
+                self.assertEqual(r_ok.status, 200)
+                ticket_path = self.project / "staging" / "approved_queue" / "sample_01.json"
+                self.assertTrue(ticket_path.is_file())
+
+                # Snapshot reflects queued=True
+                conn = http.client.HTTPConnection("127.0.0.1", pub_srv.server_port, timeout=3)
+                conn.request("GET", "/api/snapshot?project=alpha")
+                snap_q = json.loads(conn.getresponse().read().decode("utf-8"))
+                conn.close()
+                self.assertTrue(snap_q["stagingItems"][0]["queued"])
+            finally:
+                pub_srv.shutdown()
+                pub_srv.server_close()
+                pub_thread.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

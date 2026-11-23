@@ -11,6 +11,7 @@ let lastSnapshot = null;
 let activeProjectId = null;
 let selectedAgentId = null;
 let lastStagingSignature = null;
+let pendingApproveItemId = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -381,7 +382,7 @@ function renderStaging(data) {
   section.hidden = false;
   note.textContent = `${items.length} öğe • staging/pending_review/`;
 
-  const sig = JSON.stringify({ project: data.activeProjectId, items });
+  const sig = JSON.stringify({ project: data.activeProjectId, control: Boolean(data.controlEnabled), items });
   if (sig === lastStagingSignature) {
     return;
   }
@@ -419,7 +420,11 @@ function renderStaging(data) {
     body.appendChild(el("h3", "staging-title", item.title || item.id || "Staging Çıktısı"));
 
     const badges = el("div", "staging-badges");
-    badges.appendChild(el("span", "badge badge-ok", "Onay Bekliyor"));
+    if (item.queued) {
+      badges.appendChild(el("span", "badge badge-warn", item.queuedDryRun ? "Kuyrukta (Dry-Run)" : "Kuyrukta (Yayınlanıyor)"));
+    } else {
+      badges.appendChild(el("span", "badge badge-ok", "Onay Bekliyor"));
+    }
     if (item.requiresAiDisclosure) {
       badges.appendChild(el("span", "badge badge-warn", "AI Disclosure Gerekli"));
     }
@@ -429,6 +434,24 @@ function renderStaging(data) {
     const size = Number.isFinite(Number(item.sizeMb)) ? `${Number(item.sizeMb).toFixed(2)} MB` : "—";
     const cost = Number.isFinite(Number(item.costUsd)) ? `$${Number(item.costUsd).toFixed(2)}` : "$0.00";
     body.appendChild(el("p", "staging-meta", `Süre: ${dur} • Boyut: ${size} • Maliyet: ${cost} • ID: ${item.id || "—"}`));
+
+    const pubStatus = item.publishStatus && typeof item.publishStatus === "object" ? item.publishStatus : {};
+    const pubKeys = Object.keys(pubStatus);
+    if (pubKeys.length > 0) {
+      const pubList = el("div", "publish-status-list");
+      for (const plat of pubKeys) {
+        const info = pubStatus[plat] || {};
+        const st = String(info.status || "unknown");
+        let cls = "badge badge-neutral";
+        if (st === "published" || st === "draft" || st === "dry_run") cls = "badge badge-ok";
+        else if (st === "missing_credentials" || st === "skipped_duplicate") cls = "badge badge-warn";
+        else if (st === "error") cls = "badge badge-err";
+        const chip = el("span", cls, `${plat}: ${st}`);
+        if (info.message) chip.title = String(info.message);
+        pubList.appendChild(chip);
+      }
+      body.appendChild(pubList);
+    }
 
     const thumbs = Array.isArray(item.previewUrls) ? item.previewUrls.filter(isSafeMediaPath) : [];
     if (thumbs.length > 0) {
@@ -444,6 +467,21 @@ function renderStaging(data) {
         thumbRow.appendChild(img);
       }
       body.appendChild(thumbRow);
+    }
+
+    if (data.controlEnabled) {
+      const actions = el("div", "staging-actions");
+      const approveBtn = el("button", "btn btn-primary", item.queued ? "Kuyruğu Güncelle" : "Onayla & Yayınla");
+      approveBtn.type = "button";
+      approveBtn.addEventListener("click", () => {
+        pendingApproveItemId = item.id;
+        const dlg = document.getElementById("approve-publish-dialog");
+        const desc = document.getElementById("approve-publish-desc");
+        desc.textContent = `"${item.title || item.id}" videosu seçtiğiniz platformların yayın kuyruğuna eklenecektir.`;
+        dlg.showModal();
+      });
+      actions.appendChild(approveBtn);
+      body.appendChild(actions);
     }
 
     card.appendChild(body);
@@ -539,6 +577,35 @@ document.addEventListener("DOMContentLoaded", () => {
       const banner = document.getElementById("alert-banner");
       banner.hidden = false;
       banner.textContent = `Durdurma kaldırılamadı (${err.message}).`;
+    }
+  });
+
+  const approveDialog = document.getElementById("approve-publish-dialog");
+  approveDialog.addEventListener("close", async () => {
+    const choice = approveDialog.returnValue;
+    approveDialog.returnValue = "";
+    if (choice !== "confirm-approve" || !pendingApproveItemId) return;
+
+    const platforms = [];
+    if (document.getElementById("pub-plat-youtube").checked) platforms.push("youtube");
+    if (document.getElementById("pub-plat-tiktok").checked) platforms.push("tiktok");
+    if (document.getElementById("pub-plat-instagram").checked) platforms.push("instagram");
+    const dryRun = Boolean(document.getElementById("pub-dry-run").checked);
+    const itemId = pendingApproveItemId;
+    pendingApproveItemId = null;
+
+    if (platforms.length === 0) return;
+    try {
+      await sendControlAction("/api/staging/approve", {
+        projectId: activeProjectId,
+        itemId,
+        platforms,
+        dryRun,
+      });
+    } catch (err) {
+      const banner = document.getElementById("alert-banner");
+      banner.hidden = false;
+      banner.textContent = `Yayın onayı gönderilemedi (${err.message}).`;
     }
   });
 
