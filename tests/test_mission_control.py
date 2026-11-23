@@ -186,6 +186,106 @@ class TestMissionControlServer(unittest.TestCase):
             ts_server.server_close()
             ts_thread.join(timeout=2)
 
+    def test_multi_project_tabs_agents_list_and_csrf_protected_kill_switch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp2:
+            proj_b = Path(tmp2)
+            registry = MC.resolve_project_registry([f"Alpha={self.project}", f"Beta={proj_b}"])
+            ctrl_server = MC.MissionControlServer(
+                ("127.0.0.1", 0),
+                project_registry=registry,
+                control_enabled=True,
+            )
+            ctrl_thread = threading.Thread(target=ctrl_server.serve_forever, daemon=True)
+            ctrl_thread.start()
+            try:
+                # 1. Switch tabs between alpha and beta
+                conn = http.client.HTTPConnection("127.0.0.1", ctrl_server.server_port, timeout=3)
+                conn.request("GET", "/api/snapshot?project=beta", headers={"Sec-Fetch-Site": "same-origin"})
+                r_beta = conn.getresponse()
+                beta_data = json.loads(r_beta.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(r_beta.status, 200)
+                self.assertEqual(beta_data["activeProjectId"], "beta")
+                self.assertEqual(len(beta_data["projects"]), 2)
+                self.assertTrue(beta_data["controlEnabled"])
+
+                # 2. Unknown project rejected (prevents arbitrary filesystem probing)
+                conn = http.client.HTTPConnection("127.0.0.1", ctrl_server.server_port, timeout=3)
+                conn.request("GET", "/api/snapshot?project=../../etc", headers={"Sec-Fetch-Site": "same-origin"})
+                r_unk = conn.getresponse()
+                r_unk.read()
+                conn.close()
+                self.assertEqual(r_unk.status, 404)
+
+                # 3. POST without custom header or with cross-site rejected (403)
+                conn = http.client.HTTPConnection("127.0.0.1", ctrl_server.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    "/api/emergency-stop",
+                    body=json.dumps({"projectId": "alpha"}),
+                    headers={"Content-Type": "application/json", "Sec-Fetch-Site": "same-origin"},
+                )
+                r_no_hdr = conn.getresponse()
+                r_no_hdr.read()
+                conn.close()
+                self.assertEqual(r_no_hdr.status, 403)
+
+                conn = http.client.HTTPConnection("127.0.0.1", ctrl_server.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    "/api/emergency-stop",
+                    body=json.dumps({"projectId": "alpha"}),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Sec-Fetch-Site": "cross-site",
+                        "X-Mission-Control-Action": "1",
+                    },
+                )
+                r_xsite = conn.getresponse()
+                r_xsite.read()
+                conn.close()
+                self.assertEqual(r_xsite.status, 403)
+
+                # 4. Valid same-origin Kill-Switch -> creates emergency_stop.flag
+                conn = http.client.HTTPConnection("127.0.0.1", ctrl_server.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    "/api/emergency-stop",
+                    body=json.dumps({"projectId": "alpha", "reason": "Phone test stop"}),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Sec-Fetch-Site": "same-origin",
+                        "X-Mission-Control-Action": "1",
+                    },
+                )
+                r_stop = conn.getresponse()
+                r_stop.read()
+                conn.close()
+                self.assertEqual(r_stop.status, 200)
+                self.assertTrue((self.project / ".autonomous-state" / "emergency_stop.flag").is_file())
+
+                # 5. Clear stop -> removes emergency_stop.flag
+                conn = http.client.HTTPConnection("127.0.0.1", ctrl_server.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    "/api/clear-stop",
+                    body=json.dumps({"projectId": "alpha"}),
+                    headers={
+                        "Content-Type": "application/json",
+                        "Sec-Fetch-Site": "same-origin",
+                        "X-Mission-Control-Action": "1",
+                    },
+                )
+                r_clear = conn.getresponse()
+                r_clear.read()
+                conn.close()
+                self.assertEqual(r_clear.status, 200)
+                self.assertFalse((self.project / ".autonomous-state" / "emergency_stop.flag").exists())
+            finally:
+                ctrl_server.shutdown()
+                ctrl_server.server_close()
+                ctrl_thread.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

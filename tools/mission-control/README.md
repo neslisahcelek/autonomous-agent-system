@@ -1,41 +1,36 @@
-# Autonomous Mission Control — Canlı Ajan Takip Paneli
+# Autonomous Mission Control — Canlı Ajan Takip Paneli (v2)
 
-Herhangi bir projenizde çalışan ajanların **aktif hedefini, görev ilerlemesini, alınan kararları (`DECISIONS.md`), ilerleme/devir notlarını (`PROGRESS.md`, `HANDOFF.md`), 6 boyutlu devre kesici sayaçlarını ve secret maskelemeli canlı aksiyon günlüğünü (`audit.jsonl`)** tek ekranda izlemenizi sağlayan, **sıfır harici bağımlılıklı, yalnızca `127.0.0.1` yerel portta salt-okunur çalışan** web arayüzü.
+Projelerinizde çalışan ajanları ve alt-ajanları **proje bazlı sekmelerle** ayrı ayrı takip etmenizi ve gerektiğinde tek tıkla **Acil Durdurma (Kill-Switch)** uygulamanızı sağlayan, sıfır harici bağımlılıklı yerel kontrol paneli.
+
+## Özellikler
+
+- **Proje Sekmeleri (`--project` tekrarlanabilir):** Birden fazla projeyi tek ekranda sekme olarak gösterir (`?project=<id>` yalnızca başlangıçta izinli projelere bağlanır).
+- **Ajan Bazlı İzleme:** `loop_state.json` içindeki `agents` haritası sayesinde ana ajanı ve paralel alt-ajanları (`primary` / `readonly_subagent`) ayrı satırlarda gösterir; tek tıkla logları ajana göre süzer.
+- **Acil Durdurma / Devam Et (`--enable-control`):** Onay penceresi (`<dialog>`) üzerinden `.autonomous-state/emergency_stop.flag` yazar. Ajanın bir sonraki araç (`PreToolUse`) ve model (`PreInvocation`) çağrısı anında durdurulur; ajan bu bayrağı silemez.
 
 ## Başlatma
 
-İzlemek istediğiniz projenin klasör yolunu `--project` parametresiyle verin:
-
+### Salt-Okunur Mod (Varsayılan)
 ```powershell
-python -I -B -X utf8 tools/mission-control/server.py --project C:\Projeler\yeni-proje --port 8765
+python -I -B -X utf8 tools/mission-control/server.py --project C:\Users\Nesli\Belgeler\clones\good4 --port 8765
 ```
 
-Ardından tarayıcınızda şu adresi açın:
-- `http://127.0.0.1:8765/`
+### Çoklu Proje + Acil Durdurma Açık + Tailscale Serve (Mobilden Takip)
+```powershell
+python -I -B -X utf8 tools/mission-control/server.py `
+  --project "Good4=C:\Users\Nesli\Belgeler\clones\good4" `
+  --port 8765 `
+  --allowed-host desktop-ou0jask.tailfa5ffc.ts.net `
+  --enable-control
+```
 
-## Dışarıdan Mobilden Güvenli Erişim (Tailscale Serve)
-
-Panel **hiçbir zaman** `0.0.0.0` veya modem port yönlendirmesi ile internete açılmamalıdır. Gün içinde dışarıdan mobilden izlemek için **Tailscale** özel mesh ağı kullanın:
-
-1. Hem Windows bilgisayarınıza hem telefonunuza Tailscale kurup aynı hesapla oturum açın (`winget install Tailscale.Tailscale`).
-2. Bilgisayarınızın Tailscale MagicDNS adını öğrenin:
-   ```powershell
-   tailscale status --json | Select-String "DNSName"
-   ```
-   (Örneğin: `nesli-pc.tail12345.ts.net`)
-3. Paneli yerel loopback üzerinde çalıştırırken yalnızca bu Tailscale alan adını `--allowed-host` ile izinli kılın:
-   ```powershell
-   python -I -B -X utf8 tools/mission-control/server.py --project C:\Projeler\yeni-proje --port 8765 --allowed-host nesli-pc.tail12345.ts.net
-   ```
-4. Ayrı bir terminalde Tailscale dahili HTTPS vekilini başlatın (yalnızca kendi tailnet cihazlarınıza açıktır, public internete kapalıdır — `tailscale funnel` **kesinlikle** kullanmayın):
-   ```powershell
-   tailscale serve --bg 8765
-   ```
-5. Telefonunuzda Tailscale VPN açıkken tarayıcıdan `https://nesli-pc.tail12345.ts.net/` adresini açın.
+Ardından Tailscale dahili HTTPS vekilini açın (`tailscale funnel` **kesinlikle** kullanmayın):
+```powershell
+tailscale serve --bg 8765
+```
 
 ## Güvenlik Tasarımı
 
-- **Yalnızca `127.0.0.1` (Loopback):** Ağ dışına (`0.0.0.0`) asla açılmaz; `Host` başlığı ve `Sec-Fetch-Site` Fetch Metadata kontrolleriyle DNS rebinding ve cross-site okumaları engeller.
-- **Salt-Okunur (Read-Only):** Yalnızca `GET`/`HEAD` isteklerine yanıt verir (`POST`/`PUT`/`DELETE` -> `405 Method Not Allowed`); hiçbir proje dosyasını değiştirmez.
-- **Sıfır DOM-XSS & Katı CSP:** Arayüz `innerHTML` kullanmaz; yalnızca `document.createElement` ve `textContent` ile çalışır. Sunucu `require-trusted-types-for 'script'`, `img-src 'none'`, `frame-ancestors 'none'` ve `X-Frame-Options: DENY` başlıklarını zorlar.
-- **Çift Katmanlı Secret Maskeleme:** Sunucu yalnızca `.agent-state/` ve `.autonomous-state/` dosyalarını okur ve yanıta vermeden önce tüm metinleri `common.redact_secrets()` süzgecinden geçirir.
+- **Yalnızca `127.0.0.1` (Loopback):** Ağ dışına (`0.0.0.0`) asla açılmaz; `Host` başlığı ve `Sec-Fetch-Site` Fetch Metadata kontrolleriyle DNS rebinding ve cross-site saldırılarını engeller.
+- **Kontrol Koruması:** `--enable-control` verilmediğinde tüm `POST`/`PUT`/`DELETE` istekleri `405` alır. Açıkken ise `Sec-Fetch-Site: same-origin`, `Content-Type: application/json`, `X-Mission-Control-Action: 1` özel başlığı ve `<dialog>` onay penceresi zorunludur.
+- **Sıfır DOM-XSS & Katı CSP:** Arayüz yalnızca `document.createElement` + `textContent` kullanır; `require-trusted-types-for 'script'`, `img-src 'none'`, `frame-ancestors 'none'` ve `X-Frame-Options: DENY` zorlanır.

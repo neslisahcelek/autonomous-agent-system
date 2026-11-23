@@ -762,6 +762,11 @@ def evaluate_payload(payload: dict[str, Any], policy: dict[str, Any]) -> tuple[s
     cwd_raw = payload.get("cwd")
     cwd = Path(os.path.realpath(cwd_raw)) if isinstance(cwd_raw, str) and cwd_raw.strip() else None
 
+    primary_ws = workspace_roots[0] if workspace_roots else cwd
+    stop_info = COMMON.read_emergency_stop(primary_ws)
+    if stop_info is not None:
+        return "deny", f"Emergency Stop active: {stop_info['reason']} Clear stop in Mission Control to resume."
+
     # RT-09: Technical Read-Only Subagent Role Lock
     role = os.environ.get("AUTONOMOUS_AGENT_ROLE", "").strip().lower()
     if role == "readonly_subagent" and tool_class not in ("READ", "META_SAFE"):

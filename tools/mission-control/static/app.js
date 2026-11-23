@@ -1,6 +1,6 @@
 "use strict";
 
-/* Autonomous Mission Control — Zero-DOM-XSS Client
+/* Autonomous Mission Control v2 — Zero-DOM-XSS Client
  * Uses strictly document.createElement + textContent (no raw HTML injection sinks)
  * so require-trusted-types-for 'script' is satisfied natively.
  */
@@ -8,6 +8,8 @@
 const POLL_INTERVAL_MS = 3000;
 let pollTimer = null;
 let lastSnapshot = null;
+let activeProjectId = null;
+let selectedAgentId = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -26,11 +28,11 @@ function statusBadge(value) {
   const raw = String(value || "unknown");
   const low = raw.toLowerCase();
   let cls = "badge badge-neutral";
-  if (low === "passed" || low === "pass" || low === "done" || low === "ok") {
+  if (low === "passed" || low === "pass" || low === "done" || low === "ok" || low === "active") {
     cls = "badge badge-ok";
-  } else if (low === "in_progress" || low === "pending" || low === "inconclusive") {
+  } else if (low === "in_progress" || low === "pending" || low === "inconclusive" || low === "idle") {
     cls = "badge badge-warn";
-  } else if (low === "failed" || low === "fail" || low === "blocked" || low === "error") {
+  } else if (low === "failed" || low === "fail" || low === "blocked" || low === "error" || low === "tripped" || low === "stopped") {
     cls = "badge badge-err";
   }
   return el("span", cls, raw);
@@ -41,6 +43,111 @@ function formatTime(isoStr) {
   const d = new Date(isoStr);
   if (Number.isNaN(d.getTime())) return String(isoStr);
   return d.toLocaleTimeString("tr-TR", { hour12: false });
+}
+
+function renderProjectTabs(projects, currentId) {
+  const tablist = document.getElementById("project-tablist");
+  clearNode(tablist);
+  const list = Array.isArray(projects) ? projects : [];
+
+  for (const proj of list) {
+    const isSelected = proj.id === currentId;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.setAttribute("role", "tab");
+    btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+    btn.setAttribute("tabindex", isSelected ? "0" : "-1");
+    btn.dataset.projectId = proj.id;
+
+    const dotClass = (proj.emergencyStopped || proj.tripped)
+      ? "tab-dot tab-dot-err"
+      : (proj.activeAgentsCount > 0 ? "tab-dot tab-dot-ok" : "tab-dot");
+    btn.appendChild(el("span", dotClass, ""));
+    btn.appendChild(el("span", "", proj.name || proj.id));
+
+    btn.addEventListener("click", () => {
+      if (activeProjectId !== proj.id) {
+        activeProjectId = proj.id;
+        selectedAgentId = null;
+        btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+        fetchSnapshot();
+      }
+    });
+
+    btn.addEventListener("keydown", (e) => {
+      const tabs = Array.from(tablist.querySelectorAll('[role="tab"]'));
+      const idx = tabs.indexOf(btn);
+      let nextIdx = -1;
+      if (e.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (e.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      else if (e.key === "Home") nextIdx = 0;
+      else if (e.key === "End") nextIdx = tabs.length - 1;
+      if (nextIdx >= 0 && tabs[nextIdx]) {
+        e.preventDefault();
+        tabs[nextIdx].focus();
+        tabs[nextIdx].click();
+      }
+    });
+
+    tablist.appendChild(btn);
+  }
+}
+
+function renderAgents(agents) {
+  const tbody = document.getElementById("agents-tbody");
+  const empty = document.getElementById("agents-empty");
+  const countEl = document.getElementById("agents-count");
+  const resetBtn = document.getElementById("reset-agent-filter");
+
+  clearNode(tbody);
+  const list = Array.isArray(agents) ? agents : [];
+  countEl.textContent = `${list.length} ajan`;
+  resetBtn.hidden = !selectedAgentId;
+
+  if (list.length === 0) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+
+  for (const agent of list) {
+    const tr = document.createElement("tr");
+    const shortId = String(agent.conversationId || "default").slice(0, 8);
+    tr.appendChild(el("th", "", `${agent.role || "primary"} (${shortId})`));
+
+    const stTd = document.createElement("td");
+    stTd.appendChild(statusBadge(agent.status || "idle"));
+    tr.appendChild(stTd);
+
+    tr.appendChild(el("td", "", agent.lastUserInput || "—"));
+
+    const toolTd = document.createElement("td");
+    toolTd.appendChild(el("code", "", agent.lastTool || "—"));
+    tr.appendChild(toolTd);
+
+    tr.appendChild(
+      el("td", "mono-muted", `${agent.callsLastMinute ?? 0}/dk · hata:${agent.consecutiveErrors ?? 0}`)
+    );
+
+    const filterTd = document.createElement("td");
+    const filterBtn = el(
+      "button",
+      "btn btn-small",
+      selectedAgentId === agent.conversationId ? "Seçili" : "Logları Süz"
+    );
+    filterBtn.type = "button";
+    filterBtn.addEventListener("click", () => {
+      selectedAgentId = selectedAgentId === agent.conversationId ? null : agent.conversationId;
+      if (lastSnapshot) {
+        renderAgents(lastSnapshot.agents);
+        renderAudit(lastSnapshot.auditEntries);
+      }
+    });
+    filterTd.appendChild(filterBtn);
+    tr.appendChild(filterTd);
+
+    tbody.appendChild(tr);
+  }
 }
 
 function renderTasks(taskState) {
@@ -101,8 +208,7 @@ function renderTasks(taskState) {
     verdictTd.appendChild(statusBadge(task.last_verdict || "INCONCLUSIVE"));
     tr.appendChild(verdictTd);
 
-    const attempts = `${task.attempts ?? 0} / ${task.max_attempts ?? 3}`;
-    tr.appendChild(el("td", "mono-muted", attempts));
+    tr.appendChild(el("td", "mono-muted", `${task.attempts ?? 0} / ${task.max_attempts ?? 3}`));
 
     const cmdTd = document.createElement("td");
     cmdTd.appendChild(el("code", "", task.verification_cmd || "—"));
@@ -137,11 +243,20 @@ function renderAudit(entries) {
   const tbody = document.getElementById("audit-tbody");
   const empty = document.getElementById("audit-empty");
   const countEl = document.getElementById("audit-count");
+  const agentBadge = document.getElementById("audit-agent-badge");
   const errorsOnly = document.getElementById("errors-only").checked;
 
   clearNode(tbody);
 
-  const list = Array.isArray(entries) ? entries : [];
+  let list = Array.isArray(entries) ? entries : [];
+  if (selectedAgentId) {
+    list = list.filter((e) => e.conversationId === selectedAgentId);
+    agentBadge.hidden = false;
+    agentBadge.textContent = `Ajan: ${selectedAgentId.slice(0, 8)}`;
+  } else {
+    agentBadge.hidden = true;
+  }
+
   const filtered = errorsOnly ? list.filter((e) => e.exitStatus === "error") : list;
   countEl.textContent = `${filtered.length} kayıt`;
 
@@ -154,6 +269,9 @@ function renderAudit(entries) {
   for (const entry of filtered) {
     const tr = document.createElement("tr");
     tr.appendChild(el("th", "", formatTime(entry.timestamp)));
+
+    const shortConv = String(entry.conversationId || "default").slice(0, 6);
+    tr.appendChild(el("td", "mono-muted", `${entry.agentRole || "primary"} (${shortConv})`));
     tr.appendChild(el("td", "", entry.toolName || "—"));
 
     const stTd = document.createElement("td");
@@ -174,6 +292,9 @@ function renderAudit(entries) {
 
 function renderSnapshot(data) {
   lastSnapshot = data;
+  activeProjectId = data.activeProjectId || activeProjectId;
+
+  renderProjectTabs(data.projects, activeProjectId);
 
   document.getElementById("project-name").textContent = data.projectName || "—";
   document.getElementById("git-head").textContent = `HEAD: ${String(data.gitHeadSha || "NO_GIT").slice(0, 8)}`;
@@ -181,10 +302,30 @@ function renderSnapshot(data) {
   document.getElementById("project-path-footer").textContent = data.projectPath || "";
 
   const tel = data.telemetry || {};
+  const stopInfo = data.emergencyStop || {};
   const healthPill = document.getElementById("health-pill");
   const alertBanner = document.getElementById("alert-banner");
+  const stopBtn = document.getElementById("emergency-stop-btn");
+  const resumeBtn = document.getElementById("clear-stop-btn");
+  const stopAllDialogBtn = document.getElementById("stop-all-dialog-btn");
 
-  if (tel.tripped) {
+  const multiProject = Array.isArray(data.projects) && data.projects.length > 1;
+  stopAllDialogBtn.hidden = !multiProject;
+
+  if (data.controlEnabled) {
+    stopBtn.hidden = Boolean(stopInfo.active);
+    resumeBtn.hidden = !(stopInfo.active || tel.tripped);
+  } else {
+    stopBtn.hidden = true;
+    resumeBtn.hidden = true;
+  }
+
+  if (stopInfo.active) {
+    healthPill.className = "badge badge-err";
+    healthPill.textContent = "ACİL DURDURULDU";
+    alertBanner.hidden = false;
+    alertBanner.textContent = `Acil Durdurma Aktif: ${stopInfo.reason || "Operatör tarafından durduruldu."}`;
+  } else if (tel.tripped) {
     healthPill.className = "badge badge-err";
     healthPill.textContent = "DEVRE KESİCİ TETİKLENDİ";
     alertBanner.hidden = false;
@@ -208,6 +349,7 @@ function renderSnapshot(data) {
   const maxMins = Math.floor((tel.maxWallClockSeconds ?? 1200) / 60);
   document.getElementById("kpi-elapsed").textContent = `Oturum süresi: ${mins} / ${maxMins} dk`;
 
+  renderAgents(data.agents);
   renderTasks(data.taskState);
   renderDecisions(data.decisions);
   document.getElementById("progress-pre").textContent = data.progressTail || "Henüz PROGRESS.md kaydı yok.";
@@ -217,7 +359,8 @@ function renderSnapshot(data) {
 
 async function fetchSnapshot() {
   try {
-    const resp = await fetch("/api/snapshot", { cache: "no-store" });
+    const query = activeProjectId ? `?project=${encodeURIComponent(activeProjectId)}` : "";
+    const resp = await fetch(`/api/snapshot${query}`, { cache: "no-store" });
     if (!resp.ok) {
       throw new Error(`HTTP ${resp.status}`);
     }
@@ -233,23 +376,78 @@ async function fetchSnapshot() {
   }
 }
 
+async function sendControlAction(endpoint, payload) {
+  const resp = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Mission-Control-Action": "1",
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!resp.ok) {
+    throw new Error(`HTTP ${resp.status}`);
+  }
+  await fetchSnapshot();
+}
+
 function updatePolling() {
   if (pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
-  const enabled = document.getElementById("auto-refresh").checked;
-  if (enabled) {
+  if (document.getElementById("auto-refresh").checked) {
     pollTimer = setInterval(fetchSnapshot, POLL_INTERVAL_MS);
   }
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  const dialog = document.getElementById("confirm-stop-dialog");
+  const reasonInput = document.getElementById("stop-reason-input");
+
   document.getElementById("refresh-btn").addEventListener("click", fetchSnapshot);
   document.getElementById("auto-refresh").addEventListener("change", updatePolling);
   document.getElementById("errors-only").addEventListener("change", () => {
     if (lastSnapshot) renderAudit(lastSnapshot.auditEntries);
   });
+  document.getElementById("reset-agent-filter").addEventListener("click", () => {
+    selectedAgentId = null;
+    if (lastSnapshot) {
+      renderAgents(lastSnapshot.agents);
+      renderAudit(lastSnapshot.auditEntries);
+    }
+  });
+
+  document.getElementById("emergency-stop-btn").addEventListener("click", () => {
+    reasonInput.value = "";
+    dialog.showModal();
+  });
+
+  dialog.addEventListener("close", async () => {
+    const choice = dialog.returnValue;
+    dialog.returnValue = "";
+    if (choice !== "stop-project" && choice !== "stop-all") return;
+    const projectId = choice === "stop-all" ? "__all__" : activeProjectId;
+    const reason = reasonInput.value.trim() || "Stopped by operator via Mission Control.";
+    try {
+      await sendControlAction("/api/emergency-stop", { projectId, reason });
+    } catch (err) {
+      const banner = document.getElementById("alert-banner");
+      banner.hidden = false;
+      banner.textContent = `Durdurma komutu başarısız (${err.message}).`;
+    }
+  });
+
+  document.getElementById("clear-stop-btn").addEventListener("click", async () => {
+    try {
+      await sendControlAction("/api/clear-stop", { projectId: activeProjectId });
+    } catch (err) {
+      const banner = document.getElementById("alert-banner");
+      banner.hidden = false;
+      banner.textContent = `Durdurma kaldırılamadı (${err.message}).`;
+    }
+  });
+
   fetchSnapshot();
   updatePolling();
 });

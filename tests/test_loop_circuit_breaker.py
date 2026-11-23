@@ -265,6 +265,52 @@ class TestAuditRedactionAndIdempotency(unittest.TestCase):
         )
         self.assertEqual(res_ok["terminationBehavior"], "")
 
+    def test_tracks_multiple_agents_independently_without_clobbering(self) -> None:
+        AUDIT.process_post_tool(
+            {
+                "conversationId": "agent-parent",
+                "lastUserInput": "Build login flow",
+                "workspacePaths": [str(self.ws)],
+                "toolCall": {"id": "p1", "name": "run_command", "args": {"CommandLine": "pytest"}},
+            },
+            POLICY,
+        )
+        AUDIT.process_post_tool(
+            {
+                "conversationId": "agent-sub-1",
+                "lastUserInput": "Audit dependencies",
+                "workspacePaths": [str(self.ws)],
+                "toolCall": {"id": "s1", "name": "read_file", "args": {"Path": str(self.ws / "README.md")}},
+                "error": "FileNotFoundError",
+            },
+            POLICY,
+        )
+        state = json.loads((self.ws / ".autonomous-state" / "loop_state.json").read_text(encoding="utf-8"))
+        self.assertIn("agent-parent", state["agents"])
+        self.assertIn("agent-sub-1", state["agents"])
+        self.assertEqual(state["agents"]["agent-parent"]["consecutiveErrors"], 0)
+        self.assertEqual(state["agents"]["agent-sub-1"]["consecutiveErrors"], 1)
+
+        # Parent invocation remains clean despite subagent error
+        res_parent = BREAKER.handle_pre_invocation(
+            {"conversationId": "agent-parent", "invocationNum": 2, "workspacePaths": [str(self.ws)]},
+            POLICY,
+        )
+        self.assertEqual(res_parent["terminationBehavior"], "")
+
+    def test_emergency_stop_terminates_pre_invocation_and_allows_stop(self) -> None:
+        BREAKER.COMMON.write_emergency_stop(self.ws, reason="Mobile pause")
+        pre_res = BREAKER.handle_pre_invocation(
+            {"conversationId": "c-stop", "invocationNum": 1, "workspacePaths": [str(self.ws)]},
+            POLICY,
+        )
+        self.assertEqual(pre_res["terminationBehavior"], "terminate")
+        stop_res = BREAKER.handle_stop(
+            {"terminationReason": "NO_TOOL_CALL", "fullyIdle": True, "continuationActive": False, "workspacePaths": [str(self.ws)]},
+            POLICY,
+        )
+        self.assertEqual(stop_res["decision"], "stop")
+
 
 if __name__ == "__main__":
     unittest.main()

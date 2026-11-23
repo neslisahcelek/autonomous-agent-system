@@ -497,6 +497,26 @@ class TestReadOnlySubagentLock(unittest.TestCase):
                 else:
                     os.environ["AUTONOMOUS_AGENT_ROLE"] = old_role
 
+    def test_emergency_stop_flag_denies_tools_until_cleared(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            GUARD.COMMON.write_emergency_stop(ws, reason="Operator paused from phone")
+            dec_read, reason = GUARD.evaluate_payload(
+                _make_payload("read_file", {"Path": str(ws / "README.md")}, ws), POLICY
+            )
+            dec_exec, _ = GUARD.evaluate_payload(
+                _make_payload("run_command", {"CommandLine": "git status"}, ws), POLICY
+            )
+            self.assertEqual(dec_read, "deny")
+            self.assertIn("Emergency Stop active", reason)
+            self.assertEqual(dec_exec, "deny")
+
+            GUARD.COMMON.clear_emergency_stop(ws)
+            dec_after, _ = GUARD.evaluate_payload(
+                _make_payload("run_command", {"CommandLine": "git status"}, ws), POLICY
+            )
+            self.assertEqual(dec_after, "allow")
+
 
 if __name__ == "__main__":
     unittest.main()

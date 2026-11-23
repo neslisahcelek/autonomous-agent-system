@@ -123,9 +123,36 @@ def has_fresh_verification_at_head(workspace: Path | None, state: dict[str, Any]
     return any(isinstance(p, dict) and p.get("gitHeadSha") == head for p in passes)
 
 
+def _select_agent_state(state: dict[str, Any], conv_id: str) -> dict[str, Any]:
+    """Select per-agent bucket if present; fall back to top-level legacy state."""
+    agents = state.get("agents")
+    if conv_id and isinstance(agents, dict):
+        bucket = agents.get(conv_id)
+        if isinstance(bucket, dict):
+            return bucket
+        if state.get("conversationId") and state.get("conversationId") != conv_id:
+            return {}
+    elif conv_id and state.get("conversationId") and state.get("conversationId") != conv_id:
+        return {}
+    return state
+
+
 def handle_pre_invocation(payload: dict[str, Any], policy: dict[str, Any]) -> dict[str, Any]:
     """Evaluate PreInvocation budgets and terminate cleanly if tripped."""
     workspace = COMMON.get_primary_workspace(payload)
+    stop_info = COMMON.read_emergency_stop(workspace)
+    if stop_info is not None:
+        return {
+            "injectSteps": [
+                {
+                    "errorMessage": {
+                        "userMessage": f"[autonomous-core] Remote Emergency Stop active: {stop_info['reason']}"
+                    }
+                }
+            ],
+            "terminationBehavior": "terminate",
+        }
+
     invocation_num = int(payload.get("invocationNum", 0) or 0)
     now_ts = time.time()
 
@@ -142,12 +169,10 @@ def handle_pre_invocation(payload: dict[str, Any], policy: dict[str, Any]) -> di
             "terminationBehavior": "terminate",
         }
 
-    # Only inspect state matching this conversationId if present
     conv_id = str(payload.get("conversationId") or payload.get("session_id") or "")
-    if conv_id and state.get("conversationId") and state.get("conversationId") != conv_id:
-        state = {}
+    agent_state = _select_agent_state(state, conv_id)
 
-    trip_reason = _evaluate_breaker_trips(state, invocation_num, policy, now_ts)
+    trip_reason = _evaluate_breaker_trips(agent_state, invocation_num, policy, now_ts)
     if trip_reason:
         if workspace is not None and workspace.is_dir():
             try:
@@ -155,6 +180,11 @@ def handle_pre_invocation(payload: dict[str, Any], policy: dict[str, Any]) -> di
                     cur["tripped"] = True
                     cur["tripReason"] = trip_reason
                     cur["updatedAt"] = now_ts
+                    agents = cur.get("agents")
+                    if conv_id and isinstance(agents, dict) and isinstance(agents.get(conv_id), dict):
+                        agents[conv_id]["tripped"] = True
+                        agents[conv_id]["tripReason"] = trip_reason
+                        agents[conv_id]["updatedAt"] = now_ts
                     return cur
                 COMMON.locked_state_update(workspace, _latch)
             except Exception:
@@ -172,8 +202,8 @@ def handle_pre_invocation(payload: dict[str, Any], policy: dict[str, Any]) -> di
 
     # Soft advisory warning when approaching error or replay thresholds
     cb = policy["circuitBreaker"]
-    consec_err = int(state.get("consecutiveErrors", 0))
-    replays = int(state.get("duplicateReplayCount", 0))
+    consec_err = int(agent_state.get("consecutiveErrors", 0))
+    replays = int(agent_state.get("duplicateReplayCount", 0))
     if consec_err == int(cb["maxConsecutiveErrors"]) - 1 or replays == int(cb.get("maxDuplicateMutatingReplays", 3)) - 1:
         return {
             "injectSteps": [
@@ -208,6 +238,9 @@ def handle_stop(payload: dict[str, Any], policy: dict[str, Any]) -> dict[str, An
         return {"decision": "stop", "reason": "Background tasks still running: allowing stop."}
 
     workspace = COMMON.get_primary_workspace(payload)
+    if COMMON.read_emergency_stop(workspace) is not None:
+        return {"decision": "stop", "reason": "Remote Emergency Stop active: allowing stop cleanly."}
+
     control = _load_loop_control(workspace)
     if control.get("autonomousContinuationEnabled") is not True:
         return {"decision": "stop", "reason": "Autonomous Stop continuation is disabled (safe default)."}

@@ -30,6 +30,7 @@ STATE_DIR_NAME = ".autonomous-state"
 AUDIT_LOG_NAME = "audit.jsonl"
 LOOP_STATE_NAME = "loop_state.json"
 LOOP_CONTROL_NAME = "loop_control.json"
+EMERGENCY_STOP_NAME = "emergency_stop.flag"
 STATE_LOCK_NAME = ".state.lock"
 
 REQUIRED_POLICY_KEYS = (
@@ -453,3 +454,72 @@ def append_audit_record(workspace: Path, record: dict[str, Any], max_bytes: int 
         with open(log_path, "a", encoding="utf-8", newline="\n") as fh:
             fh.write(line)
             fh.flush()
+
+
+def read_emergency_stop(workspace: Path | None) -> dict[str, Any] | None:
+    """Return emergency stop metadata if `.autonomous-state/emergency_stop.flag` is active."""
+    if workspace is None:
+        return None
+    flag_path = workspace / STATE_DIR_NAME / EMERGENCY_STOP_NAME
+    if not flag_path.exists():
+        return None
+    try:
+        data = json.loads(flag_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                "active": True,
+                "reason": redact_secrets(str(data.get("reason") or "Stopped by operator via Mission Control."))[:200],
+                "stoppedAt": str(data.get("stoppedAt") or ""),
+            }
+    except Exception:
+        pass
+    return {
+        "active": True,
+        "reason": "Emergency stop flag is present (fail-closed).",
+        "stoppedAt": "",
+    }
+
+
+def write_emergency_stop(workspace: Path, reason: str = "Stopped by operator via Mission Control.") -> dict[str, Any]:
+    """Activate emergency stop atomically and latch loop_state.json."""
+    state_dir = ensure_state_dir(workspace)
+    flag_path = state_dir / EMERGENCY_STOP_NAME
+    lock_path = state_dir / STATE_LOCK_NAME
+    clean_reason = redact_secrets(reason.strip() or "Stopped by operator via Mission Control.")[:200]
+    payload = {
+        "active": True,
+        "reason": clean_reason,
+        "stoppedAt": utc_now_iso(),
+    }
+    with file_lock(lock_path):
+        atomic_write_json(flag_path, payload)
+    return payload
+
+
+def clear_emergency_stop(workspace: Path) -> bool:
+    """Clear emergency stop flag and reset tripped latches so operator can resume."""
+    state_dir = ensure_state_dir(workspace)
+    flag_path = state_dir / EMERGENCY_STOP_NAME
+    state_path = state_dir / LOOP_STATE_NAME
+    lock_path = state_dir / STATE_LOCK_NAME
+    removed = False
+    with file_lock(lock_path):
+        if flag_path.exists():
+            flag_path.unlink(missing_ok=True)
+            removed = True
+        if state_path.is_file():
+            try:
+                cur = json.loads(state_path.read_text(encoding="utf-8"))
+                if isinstance(cur, dict):
+                    cur["tripped"] = False
+                    cur["tripReason"] = ""
+                    agents = cur.get("agents")
+                    if isinstance(agents, dict):
+                        for agent_obj in agents.values():
+                            if isinstance(agent_obj, dict):
+                                agent_obj["tripped"] = False
+                                agent_obj["tripReason"] = ""
+                    atomic_write_json(state_path, cur)
+            except Exception:
+                pass
+    return removed

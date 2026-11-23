@@ -26,13 +26,19 @@
     <div class="controls">
       <label class="toggle-label">
         <input type="checkbox" id="auto-refresh" checked>
-        <span>Canlı Takip (3 sn)</span>
+        <span>Canlı (3 sn)</span>
       </label>
-      <button type="button" id="refresh-btn" class="btn">Şimdi Yenile</button>
+      <button type="button" id="refresh-btn" class="btn">Yenile</button>
+      <button type="button" id="emergency-stop-btn" class="btn btn-danger" hidden>Ajanı Durdur</button>
+      <button type="button" id="clear-stop-btn" class="btn btn-resume" hidden>Durdurmayı Kaldır</button>
     </div>
   </header>
 
-  <main class="layout">
+  <nav class="project-tabs-bar" aria-label="Projeler">
+    <div id="project-tablist" class="tablist" role="tablist" aria-label="İzlenen Projeler"></div>
+  </nav>
+
+  <main class="layout" id="project-tabpanel" role="tabpanel" tabindex="0">
     <div id="alert-banner" class="alert-banner" role="alert" hidden></div>
 
     <section class="card goal-card" aria-labelledby="goal-heading">
@@ -48,6 +54,35 @@
         <h3>Değişmez Kısıtlar</h3>
         <ul id="constraints-list" class="chip-list"></ul>
       </div>
+    </section>
+
+    <section class="card" aria-labelledby="agents-caption">
+      <div class="card-header">
+        <h2 id="agents-caption">Ajanlar ve Alt-Ajanlar (Canlı Durum)</h2>
+        <div class="inline-controls">
+          <button type="button" id="reset-agent-filter" class="btn btn-small" hidden>Tüm Ajanları Göster</button>
+          <span id="agents-count" class="mono-muted">0 ajan</span>
+        </div>
+      </div>
+      <div tabindex="0" role="region" aria-labelledby="agents-caption" class="table-wrapper compact-table">
+        <table class="data-table agents-table">
+          <caption class="sr-only">Projede çalışan tüm ajanların rol ve durumları</caption>
+          <thead>
+            <tr>
+              <th scope="col">Ajan / Rol</th>
+              <th scope="col">Durum</th>
+              <th scope="col">Hedef / Son İstek</th>
+              <th scope="col">Son Araç</th>
+              <th scope="col">Hız / Hata</th>
+              <th scope="col">Filtre</th>
+            </tr>
+          </thead>
+          <tbody id="agents-tbody"></tbody>
+        </table>
+      </div>
+      <p id="agents-empty" class="empty-note" hidden>
+        Henüz bu projede aktif çalışan veya kanca kaydı bırakan ajan yok. Ajan bu projede işlem yaptıkça her oturum ve alt-ajan burada ayrı satır olarak görünecektir.
+      </p>
     </section>
 
     <section class="kpi-grid" aria-label="Güvenlik ve Devre Kesici Telemetrisi">
@@ -95,7 +130,7 @@
         </table>
       </div>
       <p id="tasks-empty" class="empty-note" hidden>
-        Henüz <code>.agent-state/task_state.json</code> bulunamadı. <code>templates/project-bootstrap/.agent-state/</code> şablonunu bu projeye kopyaladığınızda görevler burada canlı görünecektir.
+        Henüz <code>.agent-state/task_state.json</code> bulunamadı. Görev planı eklendiğinde burada canlı görünecektir.
       </p>
     </section>
 
@@ -144,6 +179,7 @@
       <div class="card-header">
         <h2 id="audit-caption">Canlı Ajan Aksiyon ve Güvenlik Günlüğü</h2>
         <div class="inline-controls">
+          <span id="audit-agent-badge" class="badge badge-neutral" hidden></span>
           <label class="toggle-label">
             <input type="checkbox" id="errors-only">
             <span>Yalnızca hatalar</span>
@@ -157,6 +193,7 @@
           <thead>
             <tr>
               <th scope="col">Zaman</th>
+              <th scope="col">Ajan</th>
               <th scope="col">Araç</th>
               <th scope="col">Durum</th>
               <th scope="col">Git HEAD</th>
@@ -172,8 +209,24 @@
     </section>
   </main>
 
+  <dialog id="confirm-stop-dialog" aria-labelledby="confirm-stop-title">
+    <h2 id="confirm-stop-title">Ajanı Acil Durdur</h2>
+    <p id="confirm-stop-desc" class="dialog-desc">
+      Bu işlem seçili projede <code>emergency_stop.flag</code> oluşturur; bir sonraki araç veya model çağrısı anında durdurulur.
+    </p>
+    <label class="dialog-field">
+      <span>Durdurma nedeni (isteğe bağlı)</span>
+      <input type="text" id="stop-reason-input" maxlength="160" placeholder="Örn: Mobilden kontrol için duraklatıldı">
+    </label>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="btn" autofocus>Vazgeç</button>
+      <button value="stop-project" class="btn btn-danger">Bu Projeyi Durdur</button>
+      <button value="stop-all" id="stop-all-dialog-btn" class="btn btn-danger" hidden>Tüm Projeleri Durdur</button>
+    </form>
+  </dialog>
+
   <footer class="footer">
-    <span>Salt-Okunur Yerel İzleyici (127.0.0.1) · Sıfır Dış Bağımlılık · Secret Maskeleme Aktif</span>
+    <span>Tailnet Loopback (127.0.0.1) · Sıfır Dış Bağımlılık · Secret Maskeleme Aktif</span>
     <span id="project-path-footer" class="mono-muted"></span>
   </footer>
 </body>

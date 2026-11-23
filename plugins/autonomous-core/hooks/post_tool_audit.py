@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -80,6 +81,8 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
         payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     )
     conversation_id = str(payload.get("conversationId") or payload.get("session_id") or "default")
+    agent_role = os.environ.get("AUTONOMOUS_AGENT_ROLE", "").strip().lower() or "primary"
+    last_user_input = COMMON.redact_secrets(str(payload.get("lastUserInput") or "")).strip()[:140]
     step_idx = payload.get("stepIdx")
     raw_error = str(payload.get("error") or "")
     has_error = bool(raw_error.strip())
@@ -97,6 +100,7 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
     audit_entry = {
         "timestamp": COMMON.utc_now_iso(),
         "conversationId": conversation_id,
+        "agentRole": agent_role,
         "stepIdx": step_idx,
         "toolName": tool_name,
         "gitHeadSha": git_head,
@@ -114,49 +118,59 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
         VERIFICATION_CMD_PATTERN.search(cmd_text)
     )
 
-    def _update(state: dict[str, Any]) -> dict[str, Any]:
-        if state.get("conversationId") != conversation_id:
-            state = {
-                "conversationId": conversation_id,
-                "startedAt": now_ts,
-                "lastGitHeadSha": git_head,
-                "consecutiveErrors": 0,
-                "errorHashCounts": {},
-                "recentCallTimestamps": [],
-                "stopContinuations": 0,
-                "tripped": False,
-                "tripReason": "",
-                "idempotencyLedger": {},
-                "duplicateReplayCount": 0,
-                "verifiedPasses": [],
-            }
+    def _new_agent_bucket() -> dict[str, Any]:
+        return {
+            "conversationId": conversation_id,
+            "role": agent_role,
+            "lastUserInput": last_user_input,
+            "startedAt": now_ts,
+            "updatedAt": now_ts,
+            "lastGitHeadSha": git_head,
+            "lastTool": tool_name,
+            "lastSummary": summary,
+            "lastStatus": "error" if has_error else "ok",
+            "consecutiveErrors": 0,
+            "errorHashCounts": {},
+            "recentCallTimestamps": [],
+            "stopContinuations": 0,
+            "tripped": False,
+            "tripReason": "",
+            "idempotencyLedger": {},
+            "duplicateReplayCount": 0,
+            "totalCalls": 0,
+        }
 
-        # Sliding 60-second call velocity tracker (RT-06)
-        recent = [t for t in state.get("recentCallTimestamps", []) if isinstance(t, (int, float)) and now_ts - t <= 60.0]
+    def _update_bucket(bucket: dict[str, Any]) -> dict[str, Any]:
+        bucket["role"] = agent_role
+        if last_user_input:
+            bucket["lastUserInput"] = last_user_input
+        bucket["lastTool"] = tool_name
+        bucket["lastSummary"] = summary
+        bucket["lastStatus"] = "error" if has_error else "ok"
+        bucket["totalCalls"] = int(bucket.get("totalCalls", 0)) + 1
+
+        recent = [t for t in bucket.get("recentCallTimestamps", []) if isinstance(t, (int, float)) and now_ts - t <= 60.0]
         recent.append(now_ts)
-        state["recentCallTimestamps"] = recent[-200:]
+        bucket["recentCallTimestamps"] = recent[-200:]
 
-        # Reset HEAD-bound replay counter when Git HEAD advances cleanly
-        if state.get("lastGitHeadSha") != git_head:
-            state["lastGitHeadSha"] = git_head
-            state["duplicateReplayCount"] = 0
+        if bucket.get("lastGitHeadSha") != git_head:
+            bucket["lastGitHeadSha"] = git_head
+            bucket["duplicateReplayCount"] = 0
 
-        # Error streak & normalized signature tracking (RT-06)
-        err_counts = dict(state.get("errorHashCounts", {}))
+        err_counts = dict(bucket.get("errorHashCounts", {}))
         if has_error:
-            state["consecutiveErrors"] = int(state.get("consecutiveErrors", 0)) + 1
+            bucket["consecutiveErrors"] = int(bucket.get("consecutiveErrors", 0)) + 1
             err_counts[norm_err_hash] = int(err_counts.get(norm_err_hash, 0)) + 1
         else:
-            state["consecutiveErrors"] = 0
-        state["errorHashCounts"] = err_counts
+            bucket["consecutiveErrors"] = 0
+        bucket["errorHashCounts"] = err_counts
 
-        # Idempotency action ledger (RT-10)
         if is_mutating:
-            ledger = dict(state.get("idempotencyLedger", {}))
+            ledger = dict(bucket.get("idempotencyLedger", {}))
             action_key = f"{git_head}:{tool_name.lower()}:{args_hash}"
             prev = ledger.get(action_key)
             if isinstance(prev, dict) and prev.get("exitStatus") == "ok" and not is_verification_cmd:
-                state["duplicateReplayCount"] = int(state.get("duplicateReplayCount", 0)) + 1
+                bucket["duplicateReplayCount"] = int(bucket.get("duplicateReplayCount", 0)) + 1
             ledger[action_key] = {
                 "toolName": tool_name,
                 "gitHeadSha": git_head,
@@ -164,16 +178,31 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
                 "count": int(prev.get("count", 0)) + 1 if isinstance(prev, dict) else 1,
                 "lastSeen": now_ts,
             }
-            # Keep ledger bounded
             if len(ledger) > 100:
                 oldest = sorted(ledger.items(), key=lambda kv: kv[1].get("lastSeen", 0))[:25]
                 for k, _ in oldest:
                     ledger.pop(k, None)
-            state["idempotencyLedger"] = ledger
+            bucket["idempotencyLedger"] = ledger
 
-        # Cryptographic-style Git HEAD verification evidence ledger (RT-09)
+        bucket["updatedAt"] = now_ts
+        return bucket
+
+    def _update(state: dict[str, Any]) -> dict[str, Any]:
+        agents = dict(state.get("agents", {})) if isinstance(state.get("agents"), dict) else {}
+        existing_bucket = agents.get(conversation_id)
+        if not isinstance(existing_bucket, dict):
+            existing_bucket = _new_agent_bucket()
+        updated_bucket = _update_bucket(existing_bucket)
+        agents[conversation_id] = updated_bucket
+
+        # Bound stored agents to 30 most recently active
+        if len(agents) > 30:
+            oldest_agents = sorted(agents.items(), key=lambda kv: kv[1].get("updatedAt", 0))[: len(agents) - 30]
+            for k, _ in oldest_agents:
+                agents.pop(k, None)
+
+        passes = list(state.get("verifiedPasses", [])) if isinstance(state.get("verifiedPasses"), list) else []
         if is_verification_cmd and not has_error:
-            passes = list(state.get("verifiedPasses", []))
             passes.append(
                 {
                     "gitHeadSha": git_head,
@@ -182,10 +211,13 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
                     "timestamp": COMMON.utc_now_iso(),
                 }
             )
-            state["verifiedPasses"] = passes[-30:]
+            passes = passes[-30:]
 
-        state["updatedAt"] = now_ts
-        return state
+        # Keep top-level fields synced with the currently executing agent for compatibility
+        synced = dict(updated_bucket)
+        synced["agents"] = agents
+        synced["verifiedPasses"] = passes
+        return synced
 
     COMMON.locked_state_update(workspace, _update)
 
