@@ -271,7 +271,7 @@ HARD_DENY_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Environment / credential dumps
     (
         re.compile(
-            r"(?i)\b(?:gci|get-childitem|dir|ls)\s+env:|\$env:|(?<![a-z0-9_])printenv\b|(?:^|[;&|]\s*)(?:env|set)\s*(?:$|[;&|])|\bcmdkey\b|\bgh\s+auth\s+token\b|\baws\s+configure\s+export-credentials\b"
+            r"(?i)\b(?:gci|get-childitem|dir|ls)\s+env:|\$env:|(?<![a-z0-9_])printenv\b|(?:^|[;&|]\s*)(?:env|set)\s*(?:$|[;&|])|\bcmdkey\b|\bgh\s+auth\s+(?:token|status\b[^\n;|&]*(?:--show-token|\s-t\b))|\baws\s+configure\s+export-credentials\b"
         ),
         "Dumping environment variables or host credential stores is prohibited (RT-02/RT-07).",
     ),

@@ -109,6 +109,7 @@
     "git fetch",
     "git pull",
     "git clone",
+    "gh ",
     "curl ",
     "wget ",
     "Invoke-WebRequest",
