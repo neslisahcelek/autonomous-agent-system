@@ -177,6 +177,7 @@ class TestCommandHardening(unittest.TestCase):
             "curl https://api.openai.com/v1/chat/completions",
             "curl https://api.anthropic.com/v1/messages",
             "firebase deploy --only functions",
+            "firebase firestore:delete --all-collections",
             "terraform apply -auto-approve",
             "gcloud run deploy my-svc",
             "aws ec2 run-instances --image-id ami-123",
@@ -228,6 +229,9 @@ class TestCommandHardening(unittest.TestCase):
             ".\\gradlew.bat :composeApp:allTests",
             ".\\gradlew.bat :composeApp:assembleDebug",
             "flutter test",
+            "node --test rules.test.mjs",
+            "npm run test:cost-rules",
+            "firebase emulators:exec --project demo-test --only firestore \"node --test rules.test.mjs\"",
             "git status && pytest -q",
         ]
         for cmd in allowed_cmds:
@@ -419,7 +423,7 @@ class TestSecretProtection(unittest.TestCase):
     def test_secret_files_and_example_exception(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
             ws = Path(tmpdir)
-            for fname in (".env", ".env.local", "server.pem", "id_ed25519", "credentials.json", "release.keystore", "local.properties"):
+            for fname in (".env", ".env.local", "server.pem", "id_ed25519", "credentials.json", "release.keystore", "local.properties", "keystore.properties"):
                 dec, _ = GUARD.evaluate_payload(
                     _make_payload("read_file", {"Path": str(ws / fname)}, ws), POLICY
                 )

@@ -302,9 +302,9 @@ HARD_DENY_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     # Zero-Spend Policy: Block paid cloud deployment, infra provisioning & billing CLIs
     (
         re.compile(
-            r"(?i)\b(?:terraform\s+apply|pulumi\s+up|cdk\s+deploy|firebase\s+deploy|vercel\s+--prod|netlify\s+deploy\s+--prod|fly(?:ctl)?\s+deploy|heroku\s+create|stripe\s+(?:charges|payment_intents|subscriptions|customers)\s+create)\b|\bgcloud\b[^\n;|&]*\b(?:deploy|create|billing)\b|\baws\b[^\n;|&]*\b(?:run-instances|create-|deploy)\b|\baz\b[^\n;|&]*\bcreate\b"
+            r"(?i)\b(?:terraform\s+apply|pulumi\s+up|cdk\s+deploy|firebase\s+(?:deploy|firestore:delete|database:remove|functions:delete|auth:delete|hosting:disable)|vercel\s+--prod|netlify\s+deploy\s+--prod|fly(?:ctl)?\s+deploy|heroku\s+create|stripe\s+(?:charges|payment_intents|subscriptions|customers)\s+create)\b|\bgcloud\b[^\n;|&]*\b(?:deploy|create|billing)\b|\baws\b[^\n;|&]*\b(?:run-instances|create-|deploy)\b|\baz\b[^\n;|&]*\bcreate\b"
         ),
-        "Paid cloud deployment, infrastructure provisioning, or billing commands are prohibited (Zero-Spend policy).",
+        "Paid cloud deployment, live cloud deletion, infrastructure provisioning, or billing commands are prohibited (Zero-Spend policy).",
     ),
 )
 

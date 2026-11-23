@@ -77,7 +77,8 @@ class TestRepoIntegrity(unittest.TestCase):
             self.assertRegex(fm, r"(?m)^description:\s*\S+")
 
     def test_plugin_python_scripts_use_zero_external_dependencies(self) -> None:
-        py_files = list((PLUGIN_ROOT / "hooks").glob("*.py")) + [UNICODE_SCANNER]
+        mc_server = REPO_ROOT / "tools" / "mission-control" / "server.py"
+        py_files = list((PLUGIN_ROOT / "hooks").glob("*.py")) + [UNICODE_SCANNER, mc_server]
         stdlib = sys.stdlib_module_names
         for pyf in py_files:
             with self.subTest(file=str(pyf.relative_to(REPO_ROOT))):
@@ -90,6 +91,11 @@ class TestRepoIntegrity(unittest.TestCase):
                     elif isinstance(node, ast.ImportFrom) and node.module:
                         top = node.module.split(".", 1)[0]
                         self.assertIn(top, stdlib, f"Non-stdlib import `{top}` in {pyf.name}")
+
+    def test_mission_control_client_has_no_unsafe_dom_sinks(self) -> None:
+        app_js = (REPO_ROOT / "tools" / "mission-control" / "static" / "app.js").read_text(encoding="utf-8")
+        for forbidden in ("innerHTML", "outerHTML", "document.write", "eval(", "setHTMLUnsafe"):
+            self.assertNotIn(forbidden, app_js, f"Unsafe DOM sink `{forbidden}` found in app.js")
 
     def test_sandbox_devcontainer_has_no_privileged_escape_flags(self) -> None:
         dc = json.loads((REPO_ROOT / "templates" / "sandbox" / "devcontainer.template.json").read_text(encoding="utf-8"))

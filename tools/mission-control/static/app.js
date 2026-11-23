@@ -1,0 +1,255 @@
+"use strict";
+
+/* Autonomous Mission Control — Zero-DOM-XSS Client
+ * Uses strictly document.createElement + textContent (no raw HTML injection sinks)
+ * so require-trusted-types-for 'script' is satisfied natively.
+ */
+
+const POLL_INTERVAL_MS = 3000;
+let pollTimer = null;
+let lastSnapshot = null;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = String(text);
+  return node;
+}
+
+function clearNode(node) {
+  while (node.firstChild) {
+    node.removeChild(node.firstChild);
+  }
+}
+
+function statusBadge(value) {
+  const raw = String(value || "unknown");
+  const low = raw.toLowerCase();
+  let cls = "badge badge-neutral";
+  if (low === "passed" || low === "pass" || low === "done" || low === "ok") {
+    cls = "badge badge-ok";
+  } else if (low === "in_progress" || low === "pending" || low === "inconclusive") {
+    cls = "badge badge-warn";
+  } else if (low === "failed" || low === "fail" || low === "blocked" || low === "error") {
+    cls = "badge badge-err";
+  }
+  return el("span", cls, raw);
+}
+
+function formatTime(isoStr) {
+  if (!isoStr) return "—";
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return String(isoStr);
+  return d.toLocaleTimeString("tr-TR", { hour12: false });
+}
+
+function renderTasks(taskState) {
+  const tbody = document.getElementById("tasks-tbody");
+  const empty = document.getElementById("tasks-empty");
+  const goalText = document.getElementById("goal-text");
+  const progressSummary = document.getElementById("progress-summary");
+  const barWrap = document.getElementById("progress-bar-wrap");
+  const barFill = document.getElementById("progress-bar-fill");
+  const constraintsWrap = document.getElementById("constraints-wrap");
+  const constraintsList = document.getElementById("constraints-list");
+
+  clearNode(tbody);
+  clearNode(constraintsList);
+
+  if (!taskState) {
+    goalText.textContent = "Aktif görev dosyası bulunamadı (.agent-state/task_state.json).";
+    progressSummary.textContent = "0 / 0 görev";
+    barFill.style.inlineSize = "0%";
+    barWrap.setAttribute("aria-valuenow", "0");
+    constraintsWrap.hidden = true;
+    empty.hidden = false;
+    return;
+  }
+
+  empty.hidden = true;
+  goalText.textContent = taskState.goal || "(Hedef belirtilmemiş)";
+
+  const constraints = Array.isArray(taskState.non_negotiable_constraints)
+    ? taskState.non_negotiable_constraints
+    : [];
+  if (constraints.length > 0) {
+    constraintsWrap.hidden = false;
+    for (const item of constraints) {
+      constraintsList.appendChild(el("li", "", item));
+    }
+  } else {
+    constraintsWrap.hidden = true;
+  }
+
+  const tasks = Array.isArray(taskState.tasks) ? taskState.tasks : [];
+  const passed = tasks.filter((t) => String(t.status || "").toLowerCase() === "passed").length;
+  const pct = tasks.length > 0 ? Math.round((passed / tasks.length) * 100) : 0;
+  progressSummary.textContent = `${passed} / ${tasks.length} görev tamamlandı (%${pct})`;
+  barFill.style.inlineSize = `${pct}%`;
+  barWrap.setAttribute("aria-valuenow", String(pct));
+
+  for (const task of tasks) {
+    const tr = document.createElement("tr");
+    tr.appendChild(el("th", "", task.id || "—"));
+    tr.appendChild(el("td", "", task.title || "—"));
+
+    const statusTd = document.createElement("td");
+    statusTd.appendChild(statusBadge(task.status || "pending"));
+    tr.appendChild(statusTd);
+
+    const verdictTd = document.createElement("td");
+    verdictTd.appendChild(statusBadge(task.last_verdict || "INCONCLUSIVE"));
+    tr.appendChild(verdictTd);
+
+    const attempts = `${task.attempts ?? 0} / ${task.max_attempts ?? 3}`;
+    tr.appendChild(el("td", "mono-muted", attempts));
+
+    const cmdTd = document.createElement("td");
+    cmdTd.appendChild(el("code", "", task.verification_cmd || "—"));
+    tr.appendChild(cmdTd);
+
+    tbody.appendChild(tr);
+  }
+}
+
+function renderDecisions(decisions) {
+  const tbody = document.getElementById("decisions-tbody");
+  const empty = document.getElementById("decisions-empty");
+  clearNode(tbody);
+
+  if (!Array.isArray(decisions) || decisions.length === 0) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+
+  for (const row of decisions) {
+    const tr = document.createElement("tr");
+    tr.appendChild(el("th", "", row.id || "—"));
+    tr.appendChild(el("td", "", row.topic || "—"));
+    tr.appendChild(el("td", "", row.decision || "—"));
+    tr.appendChild(el("td", "mono-muted", row.rationale || "—"));
+    tbody.appendChild(tr);
+  }
+}
+
+function renderAudit(entries) {
+  const tbody = document.getElementById("audit-tbody");
+  const empty = document.getElementById("audit-empty");
+  const countEl = document.getElementById("audit-count");
+  const errorsOnly = document.getElementById("errors-only").checked;
+
+  clearNode(tbody);
+
+  const list = Array.isArray(entries) ? entries : [];
+  const filtered = errorsOnly ? list.filter((e) => e.exitStatus === "error") : list;
+  countEl.textContent = `${filtered.length} kayıt`;
+
+  if (filtered.length === 0) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+
+  for (const entry of filtered) {
+    const tr = document.createElement("tr");
+    tr.appendChild(el("th", "", formatTime(entry.timestamp)));
+    tr.appendChild(el("td", "", entry.toolName || "—"));
+
+    const stTd = document.createElement("td");
+    stTd.appendChild(statusBadge(entry.exitStatus || "ok"));
+    tr.appendChild(stTd);
+
+    const sha = String(entry.gitHeadSha || "NO_GIT").slice(0, 8);
+    tr.appendChild(el("td", "mono-muted", sha));
+
+    const detail = entry.error ? `${entry.summary} | HATA: ${entry.error}` : (entry.summary || "—");
+    const detailTd = document.createElement("td");
+    detailTd.appendChild(el("code", "", detail));
+    tr.appendChild(detailTd);
+
+    tbody.appendChild(tr);
+  }
+}
+
+function renderSnapshot(data) {
+  lastSnapshot = data;
+
+  document.getElementById("project-name").textContent = data.projectName || "—";
+  document.getElementById("git-head").textContent = `HEAD: ${String(data.gitHeadSha || "NO_GIT").slice(0, 8)}`;
+  document.getElementById("last-updated").textContent = `Son güncelleme: ${formatTime(data.generatedAt)}`;
+  document.getElementById("project-path-footer").textContent = data.projectPath || "";
+
+  const tel = data.telemetry || {};
+  const healthPill = document.getElementById("health-pill");
+  const alertBanner = document.getElementById("alert-banner");
+
+  if (tel.tripped) {
+    healthPill.className = "badge badge-err";
+    healthPill.textContent = "DEVRE KESİCİ TETİKLENDİ";
+    alertBanner.hidden = false;
+    alertBanner.textContent = `Devre Kesici Durdurdu: ${tel.tripReason || "İnsan incelemesi gerekiyor."}`;
+  } else if (data.taskStateError) {
+    healthPill.className = "badge badge-warn";
+    healthPill.textContent = "DURUM HATASI";
+    alertBanner.hidden = false;
+    alertBanner.textContent = data.taskStateError;
+  } else {
+    healthPill.className = "badge badge-ok";
+    healthPill.textContent = "ZERO-TRUST AKTİF";
+    alertBanner.hidden = true;
+  }
+
+  document.getElementById("kpi-velocity").textContent = `${tel.callsLastMinute ?? 0} / ${tel.maxCallsPerMinute ?? 30}`;
+  document.getElementById("kpi-errors").textContent = `${tel.consecutiveErrors ?? 0} / ${tel.maxConsecutiveErrors ?? 4}`;
+  document.getElementById("kpi-replays").textContent = `${tel.duplicateReplayCount ?? 0} / ${tel.maxDuplicateMutatingReplays ?? 3}`;
+  document.getElementById("kpi-verified").textContent = tel.headVerified ? "DOĞRULANDI (PASS)" : "BEKLENİYOR";
+  const mins = Math.floor((tel.elapsedSeconds ?? 0) / 60);
+  const maxMins = Math.floor((tel.maxWallClockSeconds ?? 1200) / 60);
+  document.getElementById("kpi-elapsed").textContent = `Oturum süresi: ${mins} / ${maxMins} dk`;
+
+  renderTasks(data.taskState);
+  renderDecisions(data.decisions);
+  document.getElementById("progress-pre").textContent = data.progressTail || "Henüz PROGRESS.md kaydı yok.";
+  document.getElementById("handoff-pre").textContent = data.handoffRaw || "Henüz HANDOFF.md kaydı yok.";
+  renderAudit(data.auditEntries);
+}
+
+async function fetchSnapshot() {
+  try {
+    const resp = await fetch("/api/snapshot", { cache: "no-store" });
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const data = await resp.json();
+    renderSnapshot(data);
+  } catch (err) {
+    const banner = document.getElementById("alert-banner");
+    banner.hidden = false;
+    banner.textContent = `Sunucuya ulaşılamıyor (${err.message}). Mission Control sunucusunun çalıştığını doğrulayın.`;
+    const pill = document.getElementById("health-pill");
+    pill.className = "badge badge-err";
+    pill.textContent = "BAĞLANTI YOK";
+  }
+}
+
+function updatePolling() {
+  if (pollTimer !== null) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+  const enabled = document.getElementById("auto-refresh").checked;
+  if (enabled) {
+    pollTimer = setInterval(fetchSnapshot, POLL_INTERVAL_MS);
+  }
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  document.getElementById("refresh-btn").addEventListener("click", fetchSnapshot);
+  document.getElementById("auto-refresh").addEventListener("change", updatePolling);
+  document.getElementById("errors-only").addEventListener("change", () => {
+    if (lastSnapshot) renderAudit(lastSnapshot.auditEntries);
+  });
+  fetchSnapshot();
+  updatePolling();
+});

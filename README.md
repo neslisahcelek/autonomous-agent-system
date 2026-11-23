@@ -37,9 +37,12 @@ autonomous-agent-system/
 │   ├── project-bootstrap/                     # Hedef projeye kopyalanabilir .agents/ ve .agent-state/ başlangıç şablonları
 │   ├── universal/                             # Claude Code, Cursor, Codex ve güvenli MCP adaptör şablonları
 │   └── sandbox/                               # İsteğe bağlı DevContainer ve Windows + WSL2 sertleştirme şablonları
+├── tools/
+│   └── mission-control/                       # Sıfır bağımlılıklı, salt-okunur yerel Canlı Ajan Takip Paneli (127.0.0.1)
 └── tests/                                     # Otomatik güvenlik, kaçış simülasyonu, devre kesici ve depo bütünlük testleri
     ├── test_pre_tool_guard.py
     ├── test_loop_circuit_breaker.py
+    ├── test_mission_control.py
     └── test_repo_integrity.py
 ```
 

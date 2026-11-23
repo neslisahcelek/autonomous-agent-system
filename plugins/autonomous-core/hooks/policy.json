@@ -31,6 +31,14 @@
     "npm run typecheck",
     "npm run build",
     "npm run check",
+    "npm run test:schema",
+    "npm run test:rules",
+    "npm run test:functions",
+    "npm run test:web",
+    "npm run test:cost-rules",
+    "npm run audit:costs",
+    "node --test",
+    "firebase emulators:exec",
     "tsc --noEmit",
     "ruff check",
     "flake8",
@@ -137,6 +145,7 @@
     "*.keystore",
     "*.kdbx",
     "local.properties",
+    "keystore.properties",
     "id_rsa",
     "id_rsa.*",
     "id_ed25519",
@@ -173,7 +182,8 @@
     ".kube",
     ".gnupg",
     ".gcloud",
-    ".docker"
+    ".docker",
+    "keystore"
   ],
   "circuitBreaker": {
     "maxInvocationsPerTurn": 25,

@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Autonomous Core — Canlı Ajan Takip Paneli</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-group">
+      <div class="title-row">
+        <h1>Autonomous Mission Control</h1>
+        <span id="health-pill" class="badge badge-neutral">Yükleniyor</span>
+      </div>
+      <p class="subtitle">
+        <span id="project-name">—</span>
+        <span class="sep" aria-hidden="true">·</span>
+        <code id="git-head">HEAD: —</code>
+        <span class="sep" aria-hidden="true">·</span>
+        <span id="last-updated">Son güncelleme: —</span>
+      </p>
+    </div>
+    <div class="controls">
+      <label class="toggle-label">
+        <input type="checkbox" id="auto-refresh" checked>
+        <span>Canlı Takip (3 sn)</span>
+      </label>
+      <button type="button" id="refresh-btn" class="btn">Şimdi Yenile</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <div id="alert-banner" class="alert-banner" role="alert" hidden></div>
+
+    <section class="card goal-card" aria-labelledby="goal-heading">
+      <div class="card-header">
+        <h2 id="goal-heading">Aktif Hedef ve İlerleme</h2>
+        <span id="progress-summary" class="mono-muted">0 / 0 görev</span>
+      </div>
+      <p id="goal-text" class="goal-text">Hedef bekleniyor (.agent-state/task_state.json)</p>
+      <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="progress-bar-wrap">
+        <div id="progress-bar-fill" class="progress-fill"></div>
+      </div>
+      <div id="constraints-wrap" class="constraints-wrap" hidden>
+        <h3>Değişmez Kısıtlar</h3>
+        <ul id="constraints-list" class="chip-list"></ul>
+      </div>
+    </section>
+
+    <section class="kpi-grid" aria-label="Güvenlik ve Devre Kesici Telemetrisi">
+      <article class="card kpi-card">
+        <span class="kpi-label">Çağrı Hızı (Son 60 sn)</span>
+        <strong id="kpi-velocity" class="kpi-value">0 / 30</strong>
+        <span class="kpi-sub">Plan kotası hız koruyucusu</span>
+      </article>
+      <article class="card kpi-card">
+        <span class="kpi-label">Ardışık Araç Hatası</span>
+        <strong id="kpi-errors" class="kpi-value">0 / 4</strong>
+        <span class="kpi-sub">Kısır döngü eşiği</span>
+      </article>
+      <article class="card kpi-card">
+        <span class="kpi-label">Tekrarlanan Yazma (Idempotency)</span>
+        <strong id="kpi-replays" class="kpi-value">0 / 3</strong>
+        <span class="kpi-sub">Aynı Git HEAD üzerinde</span>
+      </article>
+      <article class="card kpi-card">
+        <span class="kpi-label">Güncel HEAD Doğrulaması</span>
+        <strong id="kpi-verified" class="kpi-value">BEKLENİYOR</strong>
+        <span id="kpi-elapsed" class="kpi-sub">Oturum süresi: 0 dk</span>
+      </article>
+    </section>
+
+    <section class="card" aria-labelledby="tasks-caption">
+      <div class="card-header">
+        <h2 id="tasks-caption">Görev Planı ve Durumları</h2>
+        <span id="tasks-meta" class="mono-muted">task_state.json</span>
+      </div>
+      <div tabindex="0" role="region" aria-labelledby="tasks-caption" class="table-wrapper">
+        <table class="data-table tasks-table">
+          <caption class="sr-only">Aktif görev listesi ve doğrulama kararları</caption>
+          <thead>
+            <tr>
+              <th scope="col">ID</th>
+              <th scope="col">Görev</th>
+              <th scope="col">Durum</th>
+              <th scope="col">Karar</th>
+              <th scope="col">Deneme</th>
+              <th scope="col">Doğrulama Komutu</th>
+            </tr>
+          </thead>
+          <tbody id="tasks-tbody"></tbody>
+        </table>
+      </div>
+      <p id="tasks-empty" class="empty-note" hidden>
+        Henüz <code>.agent-state/task_state.json</code> bulunamadı. <code>templates/project-bootstrap/.agent-state/</code> şablonunu bu projeye kopyaladığınızda görevler burada canlı görünecektir.
+      </p>
+    </section>
+
+    <section class="two-col">
+      <article class="card" aria-labelledby="decisions-caption">
+        <div class="card-header">
+          <h2 id="decisions-caption">Alınan Kararlar</h2>
+          <span class="mono-muted">DECISIONS.md</span>
+        </div>
+        <div tabindex="0" role="region" aria-labelledby="decisions-caption" class="table-wrapper compact-table">
+          <table class="data-table decisions-table">
+            <caption class="sr-only">Mimari ve güvenlik karar günlüğü</caption>
+            <thead>
+              <tr>
+                <th scope="col">ID</th>
+                <th scope="col">Konu</th>
+                <th scope="col">Karar</th>
+                <th scope="col">Gerekçe / Elenenler</th>
+              </tr>
+            </thead>
+            <tbody id="decisions-tbody"></tbody>
+          </table>
+        </div>
+        <p id="decisions-empty" class="empty-note" hidden>Henüz kayıtlı karar bulunmuyor.</p>
+      </article>
+
+      <article class="card" aria-labelledby="handoff-heading">
+        <div class="card-header">
+          <h2 id="handoff-heading">İlerleme Notları ve Son Devir</h2>
+          <span class="mono-muted">PROGRESS.md / HANDOFF.md</span>
+        </div>
+        <div class="notes-stack">
+          <div>
+            <h3>Son İlerleme Notları</h3>
+            <pre id="progress-pre" class="code-box">Kayıt yok.</pre>
+          </div>
+          <div>
+            <h3>Son Handoff Sözleşmesi</h3>
+            <pre id="handoff-pre" class="code-box">Kayıt yok.</pre>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <section class="card" aria-labelledby="audit-caption">
+      <div class="card-header">
+        <h2 id="audit-caption">Canlı Ajan Aksiyon ve Güvenlik Günlüğü</h2>
+        <div class="inline-controls">
+          <label class="toggle-label">
+            <input type="checkbox" id="errors-only">
+            <span>Yalnızca hatalar</span>
+          </label>
+          <span id="audit-count" class="mono-muted">0 kayıt</span>
+        </div>
+      </div>
+      <div tabindex="0" role="region" aria-labelledby="audit-caption" class="table-wrapper">
+        <table class="data-table audit-table">
+          <caption class="sr-only">Maskelenmiş araç çağrıları ve güvenlik izi</caption>
+          <thead>
+            <tr>
+              <th scope="col">Zaman</th>
+              <th scope="col">Araç</th>
+              <th scope="col">Durum</th>
+              <th scope="col">Git HEAD</th>
+              <th scope="col">Özet / Hata (Secret Maskeli)</th>
+            </tr>
+          </thead>
+          <tbody id="audit-tbody"></tbody>
+        </table>
+      </div>
+      <p id="audit-empty" class="empty-note" hidden>
+        Henüz <code>.autonomous-state/audit.jsonl</code> kaydı yok. Ajan bu projede araç çalıştırdığında tüm aksiyonlar secret maskelenmiş olarak anlık akacaktır.
+      </p>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span>Salt-Okunur Yerel İzleyici (127.0.0.1) · Sıfır Dış Bağımlılık · Secret Maskeleme Aktif</span>
+    <span id="project-path-footer" class="mono-muted"></span>
+  </footer>
+</body>
+</html>
