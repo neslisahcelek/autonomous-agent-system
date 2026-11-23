@@ -1,0 +1,80 @@
+# Autonomous Agent System — Zero-Trust, Project-Agnostic Multi-Agent Blueprint & Resource Pack
+
+Herhangi bir yazılım projesine minimum yapılandırmayla takılabilen, **Zero-Trust güvenlik ilkesiyle** sertleştirilmiş, **projeden bağımsız (project-agnostic)** otonom multi-agent araştırma raporu ve kuruluma hazır kaynak paketi.
+
+> **Güvenlik Önceliği #1:** Bu depodaki tüm kancalar (hooks), kurallar ve beceriler (skills) **sıfır harici bağımlılık** (yalnızca Python 3.11 standart kütüphanesi) ile yazılmış, 6 kriterli bağımsız Zero-Trust güvenlik denetiminden ve 10 maddelik Windows + Python 3.11 red-team testinden geçirilmiştir. Denetimden geçemeyen 22 araç/pratik repoya kesinlikle alınmamış ve gerekçeleriyle belgelenmiştir.
+
+---
+
+## Depo Yapısı
+
+```text
+autonomous-agent-system/
+├── README.md                                  # Genel bakış ve hızlı başlangıç
+├── docs/
+│   ├── research-report.md                     # Kapsamlı Türkçe araştırma raporu (mimari, 20 canlı topluluk vakası, güvenlik matrisi, reddedilenler)
+│   ├── security-audit-ledger.md               # 46 adayın 6 kriterli Zero-Trust denetim tablosu + 22 karantina/ret kaydı + 10 red-team kuralı
+│   └── setup-guide.md                         # Antigravity, Claude Code, Cursor, Codex ve WSL2/DevContainer kurulum kılavuzu
+├── plugins/
+│   └── autonomous-core/                       # Antigravity-native, projeden bağımsız çekirdek eklenti
+│       ├── plugin.json                        # Eklenti manifesti
+│       ├── hooks.json                         # PreToolUse (*), PostToolUse (*), PreInvocation, Stop kancaları (python -I -B -X utf8)
+│       ├── rules/
+│       │   └── AGENTS.md                      # Özlü Zero-Trust otonom çalışma anayasası (<120 satır, <24 KB)
+│       ├── hooks/
+│       │   ├── policy.json                    # Özelleştirilebilir allow / force_ask / deny ve devre kesici limitleri
+│       │   ├── common.py                      # Paylaşımlı yardımcılar (salt Python stdlib, atomik dosya kilidi, redaction)
+│       │   ├── pre_tool_guard.py              # Fail-closed Zero-Trust kapısı (NTFS junction/ADS/UNC, obfuscation, self-mod, Unicode)
+│       │   ├── post_tool_audit.py             # Ham veri saklamayan, secret maskelemeli JSONL denetim + kanıt/idempotency günlüğü
+│       │   └── loop_circuit_breaker.py        # 6 boyutlu döngü/maliyet devre kesicisi ve güvenli Stop kancası
+│       └── skills/                            # Agent Skills (SKILL.md) açık standardına uygun 5 modüler beceri (EN)
+│           ├── autonomous-task-loop/          # Plan -> Execute -> Verify -> Compact -> Handoff döngüsü
+│           ├── multi-agent-handoff/           # Güvenilmez veri zarflı (<UNTRUSTED_SUBAGENT_DATA>) deterministik görev devri
+│           ├── self-verification-gate/        # Kanıt-temelli doğrulama (PASS / FAIL / INCONCLUSIVE)
+│           ├── security-review-gate/          # Bağımlılık/skill/MCP öncesi Zero-Trust tarama + Unicode denetçi scripti
+│           └── context-compaction-state/      # Context rot önleme ve dosya tabanlı kalıcı durum yönetimi
+├── templates/
+│   ├── project-bootstrap/                     # Hedef projeye kopyalanabilir .agents/ ve .agent-state/ başlangıç şablonları
+│   ├── universal/                             # Claude Code, Cursor, Codex ve güvenli MCP adaptör şablonları
+│   └── sandbox/                               # İsteğe bağlı DevContainer ve Windows + WSL2 sertleştirme şablonları
+└── tests/                                     # Otomatik güvenlik, kaçış simülasyonu, devre kesici ve depo bütünlük testleri
+    ├── test_pre_tool_guard.py
+    ├── test_loop_circuit_breaker.py
+    └── test_repo_integrity.py
+```
+
+---
+
+## Temel Mimari İlkeler
+
+```mermaid
+flowchart LR
+    User["Kullanici / Hedef"] --> Plan["Planlama ve Durum Dosyasi (.agent-state/task_state.json)"]
+    Plan --> Guard["PreToolUse Hook (pre_tool_guard.py - Fail-Closed)"]
+    Guard -->|"ALLOW"| Exec["Tek Yazar (Single-Threaded Writer) / Salt-Okunur Alt-Ajanlar"]
+    Guard -->|"FORCE_ASK"| Approval["Insan Onayi (HITL)"]
+    Guard -->|"DENY"| Block["Sert Engel + Guvenlik Gunlugu"]
+    Exec --> Audit["PostToolUse Hook (post_tool_audit.py - Redaction + Kanit)"]
+    Audit --> Breaker["PreInvocation / Stop Devre Kesici (loop_circuit_breaker.py)"]
+    Breaker -->|"Kanitli PASS"| Done["Temiz Git Commit ve Teslim"]
+    Breaker -->|"Limit / Hata / INCONCLUSIVE"| Escalate["Insana Eskalasyon"]
+```
+
+1. **Önce Deterministik Kontrol Düzlemi, Sonra LLM:** İzin sınırları, yıkıcı komut engelleme, gizli anahtar koruması, döngü limitleri ve doğrulama kararları prompt tavsiyesine değil, `python -I -B -X utf8` ile izole çalışan fail-closed hook'lara emanet edilir.
+2. **Kancalar Korkuluk, Sandbox Duvardır:** Hook'lar semantik politika ve maliyet kapısı sağlar; güvenilmez kod veya tam gözetimsiz çalıştırma için OS/container/WSL2 izolasyonu şarttır ([setup-guide.md](docs/setup-guide.md)).
+3. **Tek Yazar + İzole Salt-Okunur Alt-Ajanlar:** Araştırma ve doğrulama paralel salt-okunur alt-ajanlarla yapılır; kod/dosya yazma tek akışta (veya ayrık Git worktree'lerde) yürütülür. Alt-ajan çıktıları her zaman güvenilmez veri (`<UNTRUSTED_SUBAGENT_DATA>`) olarak işlenir.
+4. **Taze Bağlam (Fresh Context) + Dosya Tabanlı Durum:** Uzun sohbetlerde oluşan context rot'u önlemek için makine-okunur durum `.agent-state/task_state.json` dosyasında, kararlar ve devir notları Markdown dosyalarında tutulur.
+
+---
+
+## Hızlı Doğrulama ve Başlangıç
+
+1. **Otomatik Güvenlik ve Bütünlük Testlerini Çalıştırın (sıfır dış bağımlılık, Python 3.11+):**
+   ```powershell
+   python -m unittest discover -s tests -v
+   ```
+2. **Raporu ve Denetim Defterini İnceleyin:**
+   - Detaylı bulgular ve topluluk vakaları: [docs/research-report.md](docs/research-report.md)
+   - 46 adayın denetim tablosu ve reddedilen 22 bileşen: [docs/security-audit-ledger.md](docs/security-audit-ledger.md)
+3. **Herhangi Bir Projenize Kurun:**
+   - Adım adım Antigravity, Claude Code, Cursor ve WSL2 kurulum talimatları: [docs/setup-guide.md](docs/setup-guide.md)

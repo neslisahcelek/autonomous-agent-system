@@ -1,0 +1,23 @@
+# Runtime security state & audit logs (never commit)
+.autonomous-state/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+
+# Local secrets & environment files
+.env
+.env.*
+!.env.example
+!.env.template
+!.env.sample
+*.pem
+*.key
+*.p12
+*.pfx
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db

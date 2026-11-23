@@ -1,0 +1,42 @@
+{
+  "autonomous-zero-trust-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -I -B -X utf8 hooks/pre_tool_guard.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -I -B -X utf8 hooks/post_tool_audit.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python -I -B -X utf8 hooks/loop_circuit_breaker.py --event pre-invocation",
+        "timeout": 10
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python -I -B -X utf8 hooks/loop_circuit_breaker.py --event stop",
+        "timeout": 10
+      }
+    ]
+  }
+}

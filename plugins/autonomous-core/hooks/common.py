@@ -1,0 +1,455 @@
+"""Shared zero-dependency utilities for autonomous-core security hooks.
+
+Strictly Python 3.11+ standard library only (zero external supply-chain surface).
+Designed to work safely under isolated mode (`python -I -B -X utf8`) on Windows,
+Linux, and macOS.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+import time
+from typing import Any, Callable, Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
+
+
+DEFAULT_MAX_STDIN_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap
+STATE_DIR_NAME = ".autonomous-state"
+AUDIT_LOG_NAME = "audit.jsonl"
+LOOP_STATE_NAME = "loop_state.json"
+LOOP_CONTROL_NAME = "loop_control.json"
+STATE_LOCK_NAME = ".state.lock"
+
+REQUIRED_POLICY_KEYS = (
+    "schemaVersion",
+    "allowedCommandPrefixes",
+    "askCommandPrefixes",
+    "sensitiveFilePatterns",
+    "sensitiveDirSegments",
+    "circuitBreaker",
+)
+
+REQUIRED_CIRCUIT_BREAKER_KEYS = (
+    "maxInvocationsPerTurn",
+    "maxStopContinuations",
+    "maxConsecutiveErrors",
+    "maxIdenticalErrorRepeats",
+    "maxCallsPerMinute",
+    "maxWallClockSeconds",
+)
+
+# RT-08: Invisible / steganographic / BiDi Trojan Source Unicode ranges
+_FORBIDDEN_UNICODE_EXACT = frozenset(
+    {
+        0x00AD,  # Soft hyphen
+        0x034F,  # Combining grapheme joiner
+        0x061C,  # Arabic letter mark
+        0x180E,  # Mongolian vowel separator
+        0x200B,  # Zero-width space
+        0x200C,  # Zero-width non-joiner
+        0x200D,  # Zero-width joiner
+        0x200E,  # Left-to-right mark
+        0x200F,  # Right-to-left mark
+        0x2060,  # Word joiner
+        0x2061,  # Function application
+        0x2062,  # Invisible times
+        0x2063,  # Invisible separator
+        0x2064,  # Invisible plus
+    }
+)
+
+# RT-07: Compiled secret redaction patterns (never persist raw secrets)
+_SECRET_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+            re.MULTILINE,
+        ),
+        "[REDACTED:PRIVATE_KEY_BLOCK]",
+    ),
+    (
+        re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+        "[REDACTED:AWS_ACCESS_KEY]",
+    ),
+    (
+        re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"),
+        "[REDACTED:GITHUB_TOKEN]",
+    ),
+    (
+        re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+        "[REDACTED:GITHUB_PAT]",
+    ),
+    (
+        re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b"),
+        "[REDACTED:API_SK_TOKEN]",
+    ),
+    (
+        re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b"),
+        "[REDACTED:GOOGLE_API_KEY]",
+    ),
+    (
+        re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b"),
+        "[REDACTED:SLACK_TOKEN]",
+    ),
+    (
+        re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+        "[REDACTED:JWT]",
+    ),
+    (
+        re.compile(r"(?i)\b(Bearer|Basic)\s+[A-Za-z0-9\-._~+/=]{12,}\b"),
+        r"\1 [REDACTED:AUTH_CREDENTIAL]",
+    ),
+    (
+        re.compile(
+            r"(?i)\b([A-Z0-9_]*(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|STOREPASSWORD|KEYPASSWORD|KEYSTOREPASSWORD|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*)\s*([:=])\s*['\"]?([^\s'\",;}{]{6,})['\"]?"
+        ),
+        r"\1\2[REDACTED:SECRET_VALUE]",
+    ),
+)
+
+# RT-06: Normalization regexes for error signature stability
+_ERR_NORM_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\d{4}-\d{2}-\d{2}[tT ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:[zZ]|[+-]\d{2}:?\d{2})?"), "<TS>"),
+    (re.compile(r"\b\d{2}:\d{2}:\d{2}(?:\.\d+)?\b"), "<TIME>"),
+    (re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b"), "<UUID>"),
+    (re.compile(r"\b0x[0-9a-fA-F]+\b"), "<HEX>"),
+    (re.compile(r"(?i)\b(pid|tid|process)[=:\s]+\d+\b"), r"\1=<PID>"),
+    (re.compile(r"(?i)\bline\s+\d+\b"), "line <N>"),
+    (re.compile(r":\d+(?::\d+)?\b"), ":<LOC>"),
+    (re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s|sec|seconds)\b", re.IGNORECASE), "<DUR>"),
+    (re.compile(r"\s+"), " "),
+)
+
+
+def configure_utf8_stdio() -> None:
+    """Force UTF-8 stdin/stdout to prevent Windows cp1252 crashes (RT-05)."""
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if callable(reconfigure):
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def read_bounded_json_stdin(max_bytes: int = DEFAULT_MAX_STDIN_BYTES) -> dict[str, Any]:
+    """Read and parse a JSON object from stdin with a strict byte ceiling."""
+    raw_bytes = sys.stdin.buffer.read(max_bytes + 1)
+    if not raw_bytes:
+        raise ValueError("Empty stdin payload")
+    if len(raw_bytes) > max_bytes:
+        raise ValueError(f"Stdin payload exceeds {max_bytes} byte safety limit")
+    text = raw_bytes.decode("utf-8", errors="strict")
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise ValueError("Hook payload root must be a JSON object")
+    return data
+
+
+def load_policy(policy_path: Path | None = None) -> dict[str, Any]:
+    """Load and strictly validate policy.json; raises ValueError on invalid policy."""
+    if policy_path is None:
+        policy_path = Path(__file__).resolve().parent / "policy.json"
+    if not policy_path.is_file():
+        raise FileNotFoundError(f"Missing required policy file: {policy_path}")
+    raw = policy_path.read_text(encoding="utf-8")
+    policy = json.loads(raw)
+    if not isinstance(policy, dict):
+        raise ValueError("Policy root must be a JSON object")
+    for key in REQUIRED_POLICY_KEYS:
+        if key not in policy:
+            raise ValueError(f"Policy missing required key: {key}")
+    if not isinstance(policy["sensitiveFilePatterns"], list) or not policy["sensitiveFilePatterns"]:
+        raise ValueError("Policy sensitiveFilePatterns must be a non-empty list")
+    if not isinstance(policy["allowedCommandPrefixes"], list):
+        raise ValueError("Policy allowedCommandPrefixes must be a list")
+    cb = policy["circuitBreaker"]
+    if not isinstance(cb, dict):
+        raise ValueError("Policy circuitBreaker must be an object")
+    for key in REQUIRED_CIRCUIT_BREAKER_KEYS:
+        val = cb.get(key)
+        if not isinstance(val, int) or val <= 0:
+            raise ValueError(f"Policy circuitBreaker.{key} must be a positive integer")
+    return policy
+
+
+def find_forbidden_unicode(text: str) -> list[tuple[int, int, str]]:
+    """Return list of (index, codepoint, label) for forbidden invisible/BiDi chars (RT-08)."""
+    findings: list[tuple[int, int, str]] = []
+    for idx, ch in enumerate(text):
+        cp = ord(ch)
+        if 0xE0000 <= cp <= 0xE007F:
+            findings.append((idx, cp, "UNICODE_TAG"))
+        elif 0xE0100 <= cp <= 0xE01EF:
+            findings.append((idx, cp, "VARIATION_SELECTOR_SUPP"))
+        elif 0x202A <= cp <= 0x202E or 0x2066 <= cp <= 0x2069:
+            findings.append((idx, cp, "BIDI_CONTROL"))
+        elif cp in _FORBIDDEN_UNICODE_EXACT:
+            findings.append((idx, cp, "INVISIBLE_FORMAT"))
+        elif cp == 0xFEFF and idx > 0:
+            findings.append((idx, cp, "MID_STRING_BOM"))
+        if len(findings) >= 10:
+            break
+    return findings
+
+
+def redact_secrets(text: str) -> str:
+    """Scrub known credential/secret patterns from text before any logging (RT-07)."""
+    if not text:
+        return ""
+    out = text
+    for pattern, repl in _SECRET_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out
+
+
+def normalize_error_signature(error_text: str) -> str:
+    """Produce a stable SHA-256 fingerprint for error text ignoring dynamic noise (RT-06)."""
+    cleaned = redact_secrets(error_text or "").strip().lower()
+    for pattern, repl in _ERR_NORM_PATTERNS:
+        cleaned = pattern.sub(repl, cleaned)
+    return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:24]
+
+
+def canonical_args_hash(args: Any) -> str:
+    """Produce a deterministic SHA-256 hash of canonicalized tool arguments (RT-10)."""
+    try:
+        serialized = json.dumps(args, sort_keys=True, ensure_ascii=True, separators=(",", ":"))
+    except TypeError:
+        serialized = repr(args)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:24]
+
+
+def utc_now_iso() -> str:
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+
+def resolve_workspace_roots(payload: dict[str, Any]) -> list[Path]:
+    """Extract canonical workspace root directories from hook payload."""
+    roots: list[Path] = []
+    raw_list = payload.get("workspacePaths")
+    if isinstance(raw_list, list):
+        for item in raw_list:
+            if isinstance(item, str) and item.strip():
+                roots.append(Path(os.path.realpath(item)))
+    cwd_raw = payload.get("cwd")
+    if not roots and isinstance(cwd_raw, str) and cwd_raw.strip():
+        roots.append(Path(os.path.realpath(cwd_raw)))
+    return roots
+
+
+def get_primary_workspace(payload: dict[str, Any]) -> Path | None:
+    roots = resolve_workspace_roots(payload)
+    if roots:
+        return roots[0]
+    cwd_raw = payload.get("cwd")
+    if isinstance(cwd_raw, str) and cwd_raw.strip():
+        return Path(os.path.realpath(cwd_raw))
+    return None
+
+
+def resolve_git_dirs(workspace: Path) -> tuple[Path | None, Path | None]:
+    """Locate .git dir (gitdir) and shared commondir (for worktrees) using pure stdlib."""
+    cur = workspace
+    for parent in (cur, *cur.parents):
+        dot_git = parent / ".git"
+        if dot_git.is_dir():
+            return dot_git, dot_git
+        if dot_git.is_file():
+            try:
+                content = dot_git.read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                return None, None
+            if content.lower().startswith("gitdir:"):
+                raw_target = content.split(":", 1)[1].strip()
+                gitdir = Path(raw_target)
+                if not gitdir.is_absolute():
+                    gitdir = (parent / gitdir).resolve()
+                commondir = gitdir
+                commondir_file = gitdir / "commondir"
+                if commondir_file.is_file():
+                    try:
+                        rel_common = commondir_file.read_text(encoding="utf-8", errors="replace").strip()
+                        if rel_common:
+                            cd = Path(rel_common)
+                            commondir = cd if cd.is_absolute() else (gitdir / cd).resolve()
+                    except OSError:
+                        pass
+                return gitdir, commondir
+    return None, None
+
+
+def get_git_head_sha(workspace: Path | None) -> str:
+    """Resolve current Git HEAD commit SHA without spawning a subprocess (RT-09)."""
+    if workspace is None:
+        return "NO_GIT"
+    gitdir, commondir = resolve_git_dirs(workspace)
+    if gitdir is None:
+        return "NO_GIT"
+    head_file = gitdir / "HEAD"
+    if not head_file.is_file():
+        return "NO_GIT"
+    try:
+        head_text = head_file.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return "NO_GIT"
+    if not head_text:
+        return "NO_GIT"
+    if not head_text.startswith("ref:"):
+        return head_text[:40]
+    ref_name = head_text.split(":", 1)[1].strip()
+    for base in (gitdir, commondir):
+        if base is None:
+            continue
+        ref_path = base / ref_name
+        if ref_path.is_file():
+            try:
+                sha = ref_path.read_text(encoding="utf-8", errors="replace").strip()
+                if sha:
+                    return sha[:40]
+            except OSError:
+                pass
+        packed = base / "packed-refs"
+        if packed.is_file():
+            try:
+                for line in packed.read_text(encoding="utf-8", errors="replace").splitlines():
+                    line = line.strip()
+                    if not line or line.startswith("#") or line.startswith("^"):
+                        continue
+                    parts = line.split(" ", 1)
+                    if len(parts) == 2 and parts[1].strip() == ref_name:
+                        return parts[0].strip()[:40]
+            except OSError:
+                pass
+    return "UNBORN_HEAD"
+
+
+def ensure_state_dir(workspace: Path) -> Path:
+    """Ensure .autonomous-state exists with an internal .gitignore preventing accidental commits."""
+    state_dir = workspace / STATE_DIR_NAME
+    state_dir.mkdir(parents=True, exist_ok=True)
+    gi = state_dir / ".gitignore"
+    if not gi.exists():
+        try:
+            gi.write_text("# Auto-generated by autonomous-core; never commit runtime state.\n*\n", encoding="utf-8")
+        except OSError:
+            pass
+    return state_dir
+
+
+@contextlib.contextmanager
+def file_lock(lock_path: Path, timeout_sec: float = 5.0) -> Iterator[None]:
+    """Cross-platform advisory file lock (msvcrt on Windows, fcntl on POSIX) (RT-06)."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+b")
+    acquired = False
+    deadline = time.monotonic() + timeout_sec
+    try:
+        if os.name == "nt":
+            fh.seek(0)
+            if fh.tell() == 0 and lock_path.stat().st_size == 0:
+                fh.write(b"0")
+                fh.flush()
+            while True:
+                try:
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out acquiring lock {lock_path}")
+                    time.sleep(0.02)
+        else:
+            while True:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out acquiring lock {lock_path}")
+                    time.sleep(0.02)
+        yield
+    finally:
+        if acquired:
+            try:
+                if os.name == "nt":
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
+
+
+def atomic_write_json(target: Path, data: dict[str, Any]) -> None:
+    """Write JSON atomically via temp file + fsync + os.replace (RT-06)."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".tmp_", suffix=".json", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(data, fh, indent=2, sort_keys=True, ensure_ascii=True)
+            fh.write("\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
+
+
+def locked_state_update(
+    workspace: Path,
+    updater: Callable[[dict[str, Any]], dict[str, Any]],
+) -> dict[str, Any]:
+    """Atomically read-modify-write loop_state.json under cross-platform lock."""
+    state_dir = ensure_state_dir(workspace)
+    state_path = state_dir / LOOP_STATE_NAME
+    lock_path = state_dir / STATE_LOCK_NAME
+    with file_lock(lock_path):
+        if state_path.is_file():
+            raw = state_path.read_text(encoding="utf-8")
+            current = json.loads(raw)
+            if not isinstance(current, dict):
+                raise ValueError("Corrupt loop_state.json: root is not an object")
+        else:
+            current = {}
+        updated = updater(current)
+        atomic_write_json(state_path, updated)
+        return updated
+
+
+def append_audit_record(workspace: Path, record: dict[str, Any], max_bytes: int = DEFAULT_MAX_STDIN_BYTES) -> None:
+    """Append a single redacted JSONL audit entry with size-bounded rotation (RT-07)."""
+    state_dir = ensure_state_dir(workspace)
+    log_path = state_dir / AUDIT_LOG_NAME
+    lock_path = state_dir / STATE_LOCK_NAME
+    line = json.dumps(record, sort_keys=True, ensure_ascii=True) + "\n"
+    with file_lock(lock_path):
+        if log_path.is_file() and log_path.stat().st_size + len(line.encode("utf-8")) > max_bytes:
+            rotated = state_dir / f"{AUDIT_LOG_NAME}.1"
+            try:
+                os.replace(log_path, rotated)
+            except OSError:
+                pass
+        with open(log_path, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(line)
+            fh.flush()

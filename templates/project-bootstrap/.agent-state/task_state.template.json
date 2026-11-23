@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "goal": "<Replace with concise end-to-end project goal>",
+  "base_sha": "<git rev-parse --short HEAD>",
+  "current_sha": "<git rev-parse --short HEAD>",
+  "updated_at": "2026-01-01T00:00:00Z",
+  "non_negotiable_constraints": [
+    "Follow Zero-Trust security policy; never expose secrets or bypass hooks",
+    "All changes must pass fresh verification before marking passed"
+  ],
+  "tasks": [
+    {
+      "id": "T-01",
+      "title": "<First atomic, verifiable task>",
+      "status": "pending",
+      "owner": "primary-writer",
+      "files_scope": [],
+      "acceptance_criteria": [
+        "<Objective, machine-checkable completion condition>"
+      ],
+      "verification_cmd": "<Exact local test/lint/build command>",
+      "attempts": 0,
+      "max_attempts": 3,
+      "last_verdict": "INCONCLUSIVE",
+      "last_evidence": null,
+      "ruled_out_hypotheses": []
+    }
+  ]
+}

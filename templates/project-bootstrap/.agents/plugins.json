@@ -1,0 +1,8 @@
+{
+  "entries": [
+    {
+      "path": "C:/Users/Nesli/Documents/GitHub/autonomous-agent-system/plugins",
+      "include_only": ["autonomous-core"]
+    }
+  ]
+}
