@@ -214,11 +214,33 @@ def build_snapshot(project_root: Path, policy_path: Path = POLICY_PATH) -> dict[
     }
 
 
+ALLOWED_HOST_PATTERN = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?$")
+
+
+def normalize_allowed_hosts(raw_hosts: list[str] | None) -> frozenset[str]:
+    """Validate explicit proxy/Tailscale hostnames (rejects wildcards and invalid hosts)."""
+    validated: set[str] = set()
+    for raw in raw_hosts or []:
+        candidate = raw.strip().lower()
+        if not candidate or "*" in candidate or not ALLOWED_HOST_PATTERN.fullmatch(candidate):
+            raise ValueError(f"Invalid --allowed-host value `{raw}`: wildcards and malformed hosts are rejected.")
+        validated.add(candidate)
+        if ":" not in candidate:
+            validated.add(f"{candidate}:443")
+    return frozenset(validated)
+
+
 class MissionControlServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
-    def __init__(self, server_address: tuple[str, int], project_root: Path) -> None:
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        project_root: Path,
+        extra_allowed_hosts: list[str] | None = None,
+    ) -> None:
         self.project_root = Path(os.path.realpath(str(project_root)))
+        self.extra_allowed_hosts = normalize_allowed_hosts(extra_allowed_hosts)
         super().__init__(server_address, MissionControlHandler)
 
 
@@ -258,8 +280,9 @@ class MissionControlHandler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").strip().lower()
         port = self.server.server_port
         allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost"}
+        allowed_hosts.update(self.server.extra_allowed_hosts)
         if host not in allowed_hosts:
-            self.send_error(HTTPStatus.FORBIDDEN, "Invalid Host header (loopback only).")
+            self.send_error(HTTPStatus.FORBIDDEN, "Invalid Host header (loopback or allowlisted Tailscale host only).")
             return False
 
         sec_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
@@ -336,6 +359,12 @@ def main(argv: list[str] | None = None) -> int:
         default=8765,
         help="Local loopback port on 127.0.0.1 (default: 8765)",
     )
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        help="Optional explicit proxy/Tailscale hostname to allow in Host header (e.g., my-pc.tail1234.ts.net)",
+    )
     args = parser.parse_args(argv)
 
     project_root = Path(args.project).resolve()
@@ -343,7 +372,11 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"Project directory does not exist: {project_root}\n")
         return 2
 
-    httpd = MissionControlServer(("127.0.0.1", args.port), project_root)
+    try:
+        httpd = MissionControlServer(("127.0.0.1", args.port), project_root, extra_allowed_hosts=args.allowed_host)
+    except ValueError as exc:
+        sys.stderr.write(f"Configuration error: {exc}\n")
+        return 2
     url = f"http://127.0.0.1:{httpd.server_port}/"
     sys.stdout.write(f"Autonomous Mission Control (Read-Only) listening at {url}\n")
     sys.stdout.write(f"Monitoring project: {project_root}\n")

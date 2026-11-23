@@ -153,6 +153,39 @@ class TestMissionControlServer(unittest.TestCase):
         conn.close()
         self.assertEqual(resp_site.status, 403)
 
+    def test_tailscale_allowed_host_accepts_explicit_host_and_rejects_wildcards(self) -> None:
+        with self.assertRaises(ValueError):
+            MC.normalize_allowed_hosts(["*.ts.net"])
+        with self.assertRaises(ValueError):
+            MC.normalize_allowed_hosts(["evil.com/path"])
+
+        ts_server = MC.MissionControlServer(("127.0.0.1", 0), self.project, extra_allowed_hosts=["my-pc.tail1234.ts.net"])
+        ts_thread = threading.Thread(target=ts_server.serve_forever, daemon=True)
+        ts_thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", ts_server.server_port, timeout=3)
+            conn.putrequest("GET", "/api/snapshot", skip_host=True)
+            conn.putheader("Host", "my-pc.tail1234.ts.net")
+            conn.putheader("Sec-Fetch-Site", "same-origin")
+            conn.endheaders()
+            resp_ok = conn.getresponse()
+            resp_ok.read()
+            conn.close()
+            self.assertEqual(resp_ok.status, 200)
+
+            conn2 = http.client.HTTPConnection("127.0.0.1", ts_server.server_port, timeout=3)
+            conn2.putrequest("GET", "/api/snapshot", skip_host=True)
+            conn2.putheader("Host", "other-pc.tail1234.ts.net")
+            conn2.endheaders()
+            resp_bad = conn2.getresponse()
+            resp_bad.read()
+            conn2.close()
+            self.assertEqual(resp_bad.status, 403)
+        finally:
+            ts_server.shutdown()
+            ts_server.server_close()
+            ts_thread.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()
