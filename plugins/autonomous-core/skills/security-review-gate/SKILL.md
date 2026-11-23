@@ -38,3 +38,9 @@ Before approving ANY third-party component, verify every pillar:
 ## Rejection Policy
 
 If ANY critical finding fails, **DO NOT INCLUDE** the component. Record the rejection and risk rationale in the project's security audit log / `.agent-state/DECISIONS.md`.
+
+## Post-Install Smoke Test (Mandatory After Approved Package Installs)
+
+Right after installing any approved Python or Node dependency:
+1. Run an explicit runtime import / CLI smoke check (catches missing transitive dependencies such as `requests` in `faster-whisper` alongside newer `huggingface-hub`).
+2. Check npm `allow-scripts` / postinstall warnings (e.g., `esbuild`) and run `npm run typecheck` or `unittest` immediately to verify the pinned environment before building features.

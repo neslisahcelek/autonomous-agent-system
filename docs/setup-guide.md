@@ -66,6 +66,8 @@ Tüm projelerinizde her seferinde `.agents/plugins.json` eklemeden otomatik etki
 
 > **Not (Unix / Linux / macOS):** `plugins/autonomous-core/hooks.json` Windows uyumluluğu için `python -I -B -X utf8` komutunu kullanır. Yalnızca `python3` binary'si bulunan Linux/macOS sistemlerinde `python` için PATH üzerinde symlink oluşturun veya yerel bir kopyada `hooks.json` komutlarını `python3 -I -B -X utf8` olarak güncelleyin.
 
+> **Not (Windows `winget` Kurulumları Sonrası `PATH`):** `winget` ile `ffmpeg`, `gh` veya `tailscale` kurduğunuzda açık olan mevcut terminal oturumu yeni `PATH`'i otomatik görmez. Yeni bir terminal açın veya oturum içinde `PATH` yenileyin.
+
 ---
 
 ## 3. Güvenlik Politikasını Proje İhtiyacına Göre Özelleştirme

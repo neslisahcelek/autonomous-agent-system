@@ -197,6 +197,7 @@ class TestCommandHardening(unittest.TestCase):
         ask_cmds = [
             "pip install requests",
             "npm install lodash",
+            "npm --prefix renderer install lodash",
             "npx -y some-tool",
             "git push origin main",
             "git commit -m 'normal commit'",
@@ -229,6 +230,9 @@ class TestCommandHardening(unittest.TestCase):
             "npm test",
             "npm run lint",
             "tsc --noEmit",
+            "npm --prefix renderer run typecheck",
+            ".venv\\Scripts\\python.exe -m unittest discover -s tests -v",
+            "ffprobe -v error -show_format staging/out.mp4",
             ".\\gradlew.bat :composeApp:allTests",
             ".\\gradlew.bat :composeApp:assembleDebug",
             "flutter test",

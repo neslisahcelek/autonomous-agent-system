@@ -1,5 +1,6 @@
 # Runtime security state & audit logs (never commit)
 .autonomous-state/
+tools/mission-control/projects.local.json
 
 # Python artifacts
 __pycache__/

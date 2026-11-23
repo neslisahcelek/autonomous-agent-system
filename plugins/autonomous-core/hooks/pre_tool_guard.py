@@ -622,6 +622,11 @@ def _matches_prefix(segment: str, prefix: str) -> bool:
     return s.startswith(p + " ") or s.startswith(p + "\t")
 
 
+SAFE_NPM_PREFIX_CMD = re.compile(
+    r"(?i)^npm\s+--prefix\s+(?!\.\.)[a-z0-9_.-]+(?:[/\\][a-z0-9_.-]+)*\s+(?:test|run\s+(?:test|lint|typecheck|build|check|test:schema|test:rules|test:functions|test:web|test:cost-rules|audit:costs))(?:\s+.*)?$"
+)
+
+
 def evaluate_command(raw_cmd: str, policy: dict[str, Any]) -> tuple[str, str]:
     """Allowlist-first multi-segment command policy evaluator (RT-02/RT-07/RT-08)."""
     if not isinstance(raw_cmd, str) or not raw_cmd.strip():
@@ -684,6 +689,9 @@ def evaluate_command(raw_cmd: str, policy: dict[str, Any]) -> tuple[str, str]:
 
         matched_allow = next((p for p in allowed_prefixes if _matches_prefix(seg, p)), None)
         if matched_allow is not None:
+            continue
+
+        if SAFE_NPM_PREFIX_CMD.fullmatch(seg.strip()):
             continue
 
         # Default allowlist-first fallback: never silently allow unrecognized commands

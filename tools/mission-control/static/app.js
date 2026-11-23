@@ -10,6 +10,7 @@ let pollTimer = null;
 let lastSnapshot = null;
 let activeProjectId = null;
 let selectedAgentId = null;
+let lastStagingSignature = null;
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -351,10 +352,103 @@ function renderSnapshot(data) {
 
   renderAgents(data.agents);
   renderTasks(data.taskState);
+  renderStaging(data);
   renderDecisions(data.decisions);
   document.getElementById("progress-pre").textContent = data.progressTail || "Henüz PROGRESS.md kaydı yok.";
   document.getElementById("handoff-pre").textContent = data.handoffRaw || "Henüz HANDOFF.md kaydı yok.";
   renderAudit(data.auditEntries);
+}
+
+function isSafeMediaPath(url) {
+  return typeof url === "string" && url.startsWith("/media/") && !url.includes("..");
+}
+
+function renderStaging(data) {
+  const section = document.getElementById("staging-section");
+  const grid = document.getElementById("staging-grid");
+  const empty = document.getElementById("staging-empty");
+  const note = document.getElementById("staging-mode-note");
+  const enabled = Boolean(data.stagingMediaEnabled);
+  const items = Array.isArray(data.stagingItems) ? data.stagingItems : [];
+
+  if (!enabled) {
+    section.hidden = true;
+    clearNode(grid);
+    lastStagingSignature = null;
+    return;
+  }
+
+  section.hidden = false;
+  note.textContent = `${items.length} öğe • staging/pending_review/`;
+
+  const sig = JSON.stringify({ project: data.activeProjectId, items });
+  if (sig === lastStagingSignature) {
+    return;
+  }
+  lastStagingSignature = sig;
+
+  clearNode(grid);
+  if (items.length === 0) {
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+
+  for (const item of items) {
+    const card = el("article", "staging-card");
+    if (isSafeMediaPath(item.videoUrl)) {
+      const video = document.createElement("video");
+      video.className = "staging-video";
+      video.controls = true;
+      video.setAttribute("loading", "lazy");
+      video.preload = "metadata";
+      video.playsInline = true;
+      video.width = 270;
+      video.height = 480;
+      if (isSafeMediaPath(item.posterUrl)) {
+        video.poster = item.posterUrl;
+      }
+      const source = document.createElement("source");
+      source.src = item.videoUrl;
+      source.type = "video/mp4";
+      video.appendChild(source);
+      card.appendChild(video);
+    }
+
+    const body = el("div", "staging-body");
+    body.appendChild(el("h3", "staging-title", item.title || item.id || "Staging Çıktısı"));
+
+    const badges = el("div", "staging-badges");
+    badges.appendChild(el("span", "badge badge-ok", "Onay Bekliyor"));
+    if (item.requiresAiDisclosure) {
+      badges.appendChild(el("span", "badge badge-warn", "AI Disclosure Gerekli"));
+    }
+    body.appendChild(badges);
+
+    const dur = Number.isFinite(Number(item.durationSec)) ? `${Number(item.durationSec).toFixed(1)}s` : "—";
+    const size = Number.isFinite(Number(item.sizeMb)) ? `${Number(item.sizeMb).toFixed(2)} MB` : "—";
+    const cost = Number.isFinite(Number(item.costUsd)) ? `$${Number(item.costUsd).toFixed(2)}` : "$0.00";
+    body.appendChild(el("p", "staging-meta", `Süre: ${dur} • Boyut: ${size} • Maliyet: ${cost} • ID: ${item.id || "—"}`));
+
+    const thumbs = Array.isArray(item.previewUrls) ? item.previewUrls.filter(isSafeMediaPath) : [];
+    if (thumbs.length > 0) {
+      const thumbRow = el("div", "staging-thumbs");
+      for (const tUrl of thumbs) {
+        const img = document.createElement("img");
+        img.className = "staging-thumb";
+        img.src = tUrl;
+        img.alt = `${item.title || item.id || "staging"} önizleme karesi`;
+        img.loading = "lazy";
+        img.width = 68;
+        img.height = 121;
+        thumbRow.appendChild(img);
+      }
+      body.appendChild(thumbRow);
+    }
+
+    card.appendChild(body);
+    grid.appendChild(card);
+  }
 }
 
 async function fetchSnapshot() {

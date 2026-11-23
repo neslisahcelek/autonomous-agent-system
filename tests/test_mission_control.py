@@ -286,6 +286,151 @@ class TestMissionControlServer(unittest.TestCase):
                 ctrl_server.server_close()
                 ctrl_thread.join(timeout=2)
 
+    def test_projects_config_hot_reload_and_staging_media_range(self) -> None:
+        with tempfile.TemporaryDirectory() as beta_dir_raw, tempfile.TemporaryDirectory() as cfg_dir_raw:
+            beta_dir = Path(beta_dir_raw)
+            (beta_dir / ".agent-state").mkdir()
+            (beta_dir / ".autonomous-state").mkdir()
+
+            sample_dir = self.project / "staging" / "pending_review" / "sample_01"
+            sample_dir.mkdir(parents=True)
+            mp4_bytes = b"0123456789ABCDEF" * 4
+            (sample_dir / "final.mp4").write_bytes(mp4_bytes)
+            (sample_dir / "preview_01.jpg").write_bytes(b"\xff\xd8\xff\xe0TESTJPG")
+            (sample_dir / "staging_summary.json").write_text(
+                json.dumps(
+                    {
+                        "title": "Pilot Sample",
+                        "duration_sec": 42.5,
+                        "size_bytes": len(mp4_bytes),
+                        "total_cost_usd": 0.0,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (sample_dir / "provenance.json").write_text(
+                json.dumps(
+                    {
+                        "total_cost_usd": 0.0,
+                        "requires_ai_disclosure": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            cfg_file = Path(cfg_dir_raw) / "projects.json"
+            cfg_file.write_text(
+                json.dumps({"projects": [{"id": "alpha", "name": "Alpha", "path": str(self.project)}]}),
+                encoding="utf-8",
+            )
+
+            # 1. Staging media disabled by default -> 403 on /media/
+            ro_registry = MC.resolve_project_registry(config_path=str(cfg_file))
+            ro_server = MC.MissionControlServer(
+                ("127.0.0.1", 0),
+                project_registry=ro_registry,
+                projects_config_path=str(cfg_file),
+                staging_media_enabled=False,
+            )
+            ro_thread = threading.Thread(target=ro_server.serve_forever, daemon=True)
+            ro_thread.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", ro_server.server_port, timeout=3)
+                conn.request("GET", "/media/alpha/sample_01/final.mp4")
+                r_forbidden = conn.getresponse()
+                r_forbidden.read()
+                conn.close()
+                self.assertEqual(r_forbidden.status, 403)
+            finally:
+                ro_server.shutdown()
+                ro_server.server_close()
+                ro_thread.join(timeout=2)
+
+            # 2. Enabled staging media + hot-reload of --projects-config
+            cfg_registry = MC.resolve_project_registry(config_path=str(cfg_file))
+            srv = MC.MissionControlServer(
+                ("127.0.0.1", 0),
+                project_registry=cfg_registry,
+                projects_config_path=str(cfg_file),
+                staging_media_enabled=True,
+            )
+            srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+            srv_thread.start()
+            try:
+                # Initially only Alpha
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                conn.request("GET", "/api/snapshot")
+                snap1 = json.loads(conn.getresponse().read().decode("utf-8"))
+                conn.close()
+                self.assertEqual([p["id"] for p in snap1["projects"]], ["alpha"])
+                self.assertTrue(snap1["stagingMediaEnabled"])
+                self.assertEqual(len(snap1["stagingItems"]), 1)
+                self.assertEqual(snap1["stagingItems"][0]["title"], "Pilot Sample")
+                self.assertEqual(
+                    snap1["stagingItems"][0]["videoUrl"],
+                    "/media/alpha/sample_01/final.mp4",
+                )
+
+                # Update projects.json with Beta and verify hot-reload without restart
+                import os
+                import time
+
+                cfg_file.write_text(
+                    json.dumps(
+                        {
+                            "projects": [
+                                {"id": "alpha", "name": "Alpha", "path": str(self.project)},
+                                {"id": "beta", "name": "Beta", "path": str(beta_dir)},
+                            ]
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                future_ts = time.time() + 5
+                os.utime(cfg_file, (future_ts, future_ts))
+
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                conn.request("GET", "/api/snapshot?project=beta")
+                snap2 = json.loads(conn.getresponse().read().decode("utf-8"))
+                conn.close()
+                self.assertEqual([p["id"] for p in snap2["projects"]], ["alpha", "beta"])
+                self.assertEqual(snap2["activeProjectId"], "beta")
+
+                # Full GET /media/ -> 200
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                conn.request("GET", "/media/alpha/sample_01/final.mp4")
+                r_full = conn.getresponse()
+                body_full = r_full.read()
+                conn.close()
+                self.assertEqual(r_full.status, 200)
+                self.assertEqual(body_full, mp4_bytes)
+
+                # Range GET /media/ -> 206 Partial Content
+                conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                conn.request("GET", "/media/alpha/sample_01/final.mp4", headers={"Range": "bytes=0-15"})
+                r_range = conn.getresponse()
+                body_range = r_range.read()
+                conn.close()
+                self.assertEqual(r_range.status, 206)
+                self.assertEqual(body_range, mp4_bytes[:16])
+                self.assertEqual(r_range.getheader("Content-Range"), f"bytes 0-15/{len(mp4_bytes)}")
+
+                # Traversal & non-media files rejected with 404
+                for bad_url in (
+                    "/media/alpha/sample_01/provenance.json",
+                    "/media/alpha/../../.agent-state/task_state.json",
+                ):
+                    conn = http.client.HTTPConnection("127.0.0.1", srv.server_port, timeout=3)
+                    conn.request("GET", bad_url)
+                    r_bad = conn.getresponse()
+                    r_bad.read()
+                    conn.close()
+                    self.assertEqual(r_bad.status, 404)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                srv_thread.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,10 +21,12 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
+import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -37,6 +39,15 @@ MAX_TEXT_READ_BYTES = 128 * 1024
 MAX_AUDIT_TAIL_LINES = 120
 MAX_CONTROL_BODY_BYTES = 4096
 ACTIVE_AGENT_WINDOW_SEC = 90.0
+MEDIA_STREAM_CHUNK_BYTES = 64 * 1024
+
+STAGING_MEDIA_TYPES: dict[str, str] = {
+    ".mp4": "video/mp4",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
 
 ALLOWED_HOST_PATTERN = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?$"
@@ -280,12 +291,121 @@ def _summarize_project_tab(
     }
 
 
+def _is_reparse_or_symlink(path_obj: Path) -> bool:
+    try:
+        st = os.lstat(str(path_obj))
+    except OSError:
+        return True
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400):
+        return True
+    return getattr(st, "st_reparse_tag", 0) in (0xA0000003, 0xA000000C)
+
+
+def resolve_staging_media_path(project_root: Path, raw_rel: str) -> Path | None:
+    """Resolve a media path strictly inside `<project_root>/staging/pending_review` (fail-closed)."""
+    if not raw_rel or "\x00" in raw_rel:
+        return None
+    norm = unquote(raw_rel).replace("\\", "/").lstrip("/")
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return None
+    for seg in parts:
+        if seg in (".", "..") or seg.startswith(".") or ":" in seg:
+            return None
+
+    staging_root = Path(os.path.realpath(str(project_root / "staging" / "pending_review")))
+    if not staging_root.is_dir() or _is_reparse_or_symlink(staging_root):
+        return None
+
+    cur = staging_root
+    for seg in parts:
+        cur = cur / seg
+        if not cur.exists() or _is_reparse_or_symlink(cur):
+            return None
+
+    if not cur.is_file() or cur.suffix.lower() not in STAGING_MEDIA_TYPES:
+        return None
+
+    canonical = Path(os.path.realpath(str(cur)))
+    root_norm = os.path.normcase(str(staging_root)).replace("\\", "/").casefold().rstrip("/")
+    target_norm = os.path.normcase(str(canonical)).replace("\\", "/").casefold().rstrip("/")
+    if target_norm != root_norm and not target_norm.startswith(root_norm + "/"):
+        return None
+    return canonical
+
+
+def _collect_staging_items(project_root: Path, project_id: str) -> list[dict[str, Any]]:
+    """List review-ready deliverables under `staging/pending_review/`."""
+    staging_root = project_root / "staging" / "pending_review"
+    if not staging_root.is_dir() or _is_reparse_or_symlink(staging_root):
+        return []
+    items: list[dict[str, Any]] = []
+    try:
+        children = sorted(staging_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+
+    for sub in children[:20]:
+        if not sub.is_dir() or sub.name.startswith(".") or _is_reparse_or_symlink(sub):
+            continue
+        summary_data: dict[str, Any] = {}
+        summary_raw = _safe_read_text(sub / "staging_summary.json")
+        if summary_raw:
+            try:
+                parsed = json.loads(summary_raw)
+                if isinstance(parsed, dict):
+                    summary_data = parsed
+            except json.JSONDecodeError:
+                pass
+
+        prov_data: dict[str, Any] = {}
+        prov_raw = _safe_read_text(sub / "provenance.json")
+        if prov_raw:
+            try:
+                parsed = json.loads(prov_raw)
+                if isinstance(parsed, dict):
+                    prov_data = parsed
+            except json.JSONDecodeError:
+                pass
+
+        mp4s = sorted(p for p in sub.iterdir() if p.is_file() and p.suffix.lower() == ".mp4" and not _is_reparse_or_symlink(p))
+        imgs = sorted(
+            p
+            for p in sub.iterdir()
+            if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and not _is_reparse_or_symlink(p)
+        )
+        if not mp4s and not imgs:
+            continue
+
+        video_url = f"/media/{project_id}/{sub.name}/{mp4s[0].name}" if mp4s else ""
+        preview_urls = [f"/media/{project_id}/{sub.name}/{img.name}" for img in imgs[:4]]
+        size_bytes = int(summary_data.get("size_bytes") or (mp4s[0].stat().st_size if mp4s else 0))
+
+        items.append(
+            {
+                "id": sub.name,
+                "title": COMMON.redact_secrets(str(summary_data.get("title") or sub.name)),
+                "durationSec": round(float(summary_data.get("duration_sec") or 0.0), 2),
+                "sizeMb": round(size_bytes / (1024 * 1024), 2) if size_bytes else 0.0,
+                "costUsd": float(summary_data.get("total_cost_usd", prov_data.get("total_cost_usd", 0.0)) or 0.0),
+                "requiresAiDisclosure": bool(prov_data.get("requires_ai_disclosure", False)),
+                "videoUrl": video_url,
+                "posterUrl": preview_urls[0] if preview_urls else "",
+                "previewUrls": preview_urls,
+            }
+        )
+    return items
+
+
 def build_snapshot(
     project_root: Path,
     policy_path: Path = POLICY_PATH,
     project_registry: dict[str, dict[str, Any]] | None = None,
     active_project_id: str | None = None,
     control_enabled: bool = False,
+    staging_media_enabled: bool = False,
 ) -> dict[str, Any]:
     """Assemble a secret-redacted telemetry snapshot for the selected project and tabs."""
     resolved_root = Path(os.path.realpath(str(project_root)))
@@ -346,10 +466,12 @@ def build_snapshot(
     )
 
     audit_entries = _read_audit_tail(resolved_root)
+    staging_items = _collect_staging_items(resolved_root, active_project_id)
 
     return {
         "generatedAt": COMMON.utc_now_iso(),
         "controlEnabled": control_enabled,
+        "stagingMediaEnabled": staging_media_enabled,
         "activeProjectId": active_project_id,
         "projects": projects_summary,
         "projectName": project_registry[active_project_id]["name"],
@@ -359,6 +481,7 @@ def build_snapshot(
         "hasRuntimeStateDir": runtime_state_dir.is_dir(),
         "emergencyStop": emergency_stop or {"active": False, "reason": "", "stoppedAt": ""},
         "agents": agents,
+        "stagingItems": staging_items,
         "taskState": task_state,
         "taskStateError": task_state_error,
         "decisions": _parse_decisions_table(decisions_md),
@@ -395,18 +518,51 @@ class MissionControlServer(ThreadingHTTPServer):
         extra_allowed_hosts: list[str] | None = None,
         project_registry: dict[str, dict[str, Any]] | None = None,
         control_enabled: bool = False,
+        staging_media_enabled: bool = False,
+        cli_projects: list[str] | None = None,
+        projects_config_path: str | None = None,
     ) -> None:
         if project_registry is None:
             resolved = Path(os.path.realpath(str(project_root or ".")))
             project_registry = {
                 _slugify(resolved.name, set()): {"id": _slugify(resolved.name, set()), "name": resolved.name, "path": resolved}
             }
+        self._registry_lock = threading.Lock()
+        self._cli_projects = list(cli_projects or [])
+        self._projects_config_path = Path(projects_config_path).resolve() if projects_config_path else None
+        self._projects_config_mtime_ns: int | None = (
+            self._projects_config_path.stat().st_mtime_ns
+            if self._projects_config_path and self._projects_config_path.is_file()
+            else None
+        )
         self.project_registry = project_registry
         self.default_project_id = next(iter(self.project_registry))
         self.project_root = self.project_registry[self.default_project_id]["path"]
         self.extra_allowed_hosts = normalize_allowed_hosts(extra_allowed_hosts)
         self.control_enabled = bool(control_enabled)
+        self.staging_media_enabled = bool(staging_media_enabled)
         super().__init__(server_address, MissionControlHandler)
+
+    def refresh_projects_if_changed(self) -> dict[str, dict[str, Any]]:
+        """Hot-reload `--projects-config` cleanly when its mtime changes."""
+        if self._projects_config_path is None:
+            return self.project_registry
+        with self._registry_lock:
+            try:
+                cur_mtime = self._projects_config_path.stat().st_mtime_ns
+            except OSError:
+                return self.project_registry
+            if cur_mtime == self._projects_config_mtime_ns:
+                return self.project_registry
+            try:
+                updated = resolve_project_registry(self._cli_projects, str(self._projects_config_path))
+                self.project_registry = updated
+                self.default_project_id = next(iter(updated))
+                self.project_root = updated[self.default_project_id]["path"]
+                self._projects_config_mtime_ns = cur_mtime
+            except Exception as exc:
+                sys.stderr.write(f"[mission-control] projects-config reload warning: {exc}\n")
+            return self.project_registry
 
 
 class MissionControlHandler(BaseHTTPRequestHandler):
@@ -424,9 +580,10 @@ class MissionControlHandler(BaseHTTPRequestHandler):
         sys.stderr.write(f"[mission-control] {msg}\n")
 
     def _apply_security_headers(self) -> None:
+        media_src = "'self'" if self.server.staging_media_enabled else "'none'"
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'none'; "
+            f"default-src 'self'; script-src 'self'; style-src 'self'; img-src {media_src}; media-src {media_src}; "
             "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
             "form-action 'none'; require-trusted-types-for 'script'",
         )
@@ -499,19 +656,37 @@ class MissionControlHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/snapshot":
+            registry = self.server.refresh_projects_if_changed()
             qs = parse_qs(parsed.query)
             requested_id = (qs.get("project") or [self.server.default_project_id])[0]
-            if requested_id not in self.server.project_registry:
+            if requested_id not in registry:
                 self.send_error(HTTPStatus.NOT_FOUND, "Unknown project ID.")
                 return
-            target_root = self.server.project_registry[requested_id]["path"]
+            target_root = registry[requested_id]["path"]
             data = build_snapshot(
                 target_root,
-                project_registry=self.server.project_registry,
+                project_registry=registry,
                 active_project_id=requested_id,
                 control_enabled=self.server.control_enabled,
+                staging_media_enabled=self.server.staging_media_enabled,
             )
             self._send_json(HTTPStatus.OK, data)
+            return
+
+        if path.startswith("/media/"):
+            if not self.server.staging_media_enabled:
+                self.send_error(HTTPStatus.FORBIDDEN, "Staging media preview is disabled.")
+                return
+            registry = self.server.refresh_projects_if_changed()
+            parts = path[len("/media/") :].split("/", 1)
+            if len(parts) != 2 or parts[0] not in registry:
+                self.send_error(HTTPStatus.NOT_FOUND, "Media item not found.")
+                return
+            media_file = resolve_staging_media_path(registry[parts[0]]["path"], parts[1])
+            if media_file is None:
+                self.send_error(HTTPStatus.NOT_FOUND, "Media file not found or outside staging boundary.")
+                return
+            self._serve_media_file(media_file)
             return
 
         if path in self.STATIC_ROUTES:
@@ -524,6 +699,60 @@ class MissionControlHandler(BaseHTTPRequestHandler):
             return
 
         self.send_error(HTTPStatus.NOT_FOUND, "Route not found.")
+
+    def _serve_media_file(self, media_file: Path) -> None:
+        """Stream staging MP4/image safely with HTTP Range support for mobile video scrubbing."""
+        ctype = STAGING_MEDIA_TYPES.get(media_file.suffix.lower(), "application/octet-stream")
+        total = media_file.stat().st_size
+        range_header = self.headers.get("Range")
+        start = 0
+        end = total - 1
+        status = HTTPStatus.OK
+
+        if range_header and total > 0:
+            m = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
+            if not m or (not m.group(1) and not m.group(2)):
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self._apply_security_headers()
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.end_headers()
+                return
+            if m.group(1):
+                start = int(m.group(1))
+                end = int(m.group(2)) if m.group(2) else total - 1
+            else:
+                suffix_len = int(m.group(2))
+                start = max(0, total - suffix_len)
+                end = total - 1
+            if start >= total or end < start:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self._apply_security_headers()
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.end_headers()
+                return
+            end = min(end, total - 1)
+            status = HTTPStatus.PARTIAL_CONTENT
+
+        length = max(0, end - start + 1) if total > 0 else 0
+        self.send_response(status)
+        self._apply_security_headers()
+        self.send_header("Content-Type", ctype)
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(length))
+        if status == HTTPStatus.PARTIAL_CONTENT:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+        self.end_headers()
+        if self.command == "HEAD" or length == 0:
+            return
+        with media_file.open("rb") as fh:
+            fh.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = fh.read(min(MEDIA_STREAM_CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                self.wfile.write(chunk)
+                remaining -= len(chunk)
 
     def _read_bounded_json_body(self) -> dict[str, Any] | None:
         try:
@@ -628,6 +857,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Enable remote Emergency Stop / Resume control endpoints (POST /api/emergency-stop & /api/clear-stop).",
     )
+    parser.add_argument(
+        "--enable-staging-media",
+        action="store_true",
+        help="Enable strictly scoped read-only preview streaming for staging/pending_review/ MP4 and preview images.",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -637,6 +871,9 @@ def main(argv: list[str] | None = None) -> int:
             extra_allowed_hosts=args.allowed_host,
             project_registry=registry,
             control_enabled=args.enable_control,
+            staging_media_enabled=args.enable_staging_media,
+            cli_projects=args.project,
+            projects_config_path=args.projects_config,
         )
     except ValueError as exc:
         sys.stderr.write(f"Configuration error: {exc}\n")
