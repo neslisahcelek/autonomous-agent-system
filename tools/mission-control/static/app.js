@@ -12,6 +12,7 @@ let activeProjectId = null;
 let selectedAgentId = null;
 let lastStagingSignature = null;
 let pendingApproveItemId = null;
+const lastSectionSigs = { tabs: null, agents: null, tasks: null, decisions: null, audit: null };
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -48,9 +49,13 @@ function formatTime(isoStr) {
 }
 
 function renderProjectTabs(projects, currentId) {
+  const list = Array.isArray(projects) ? projects : [];
+  const sig = JSON.stringify({ list, currentId });
+  if (sig === lastSectionSigs.tabs) return;
+  lastSectionSigs.tabs = sig;
+
   const tablist = document.getElementById("project-tablist");
   clearNode(tablist);
-  const list = Array.isArray(projects) ? projects : [];
 
   for (const proj of list) {
     const isSelected = proj.id === currentId;
@@ -96,13 +101,17 @@ function renderProjectTabs(projects, currentId) {
 }
 
 function renderAgents(agents) {
+  const list = Array.isArray(agents) ? agents : [];
+  const sig = JSON.stringify({ list, selectedAgentId });
+  if (sig === lastSectionSigs.agents) return;
+  lastSectionSigs.agents = sig;
+
   const tbody = document.getElementById("agents-tbody");
   const empty = document.getElementById("agents-empty");
   const countEl = document.getElementById("agents-count");
   const resetBtn = document.getElementById("reset-agent-filter");
 
   clearNode(tbody);
-  const list = Array.isArray(agents) ? agents : [];
   countEl.textContent = `${list.length} ajan`;
   resetBtn.hidden = !selectedAgentId;
 
@@ -153,6 +162,10 @@ function renderAgents(agents) {
 }
 
 function renderTasks(taskState) {
+  const sig = JSON.stringify(taskState || null);
+  if (sig === lastSectionSigs.tasks) return;
+  lastSectionSigs.tasks = sig;
+
   const tbody = document.getElementById("tasks-tbody");
   const empty = document.getElementById("tasks-empty");
   const goalText = document.getElementById("goal-text");
@@ -221,6 +234,10 @@ function renderTasks(taskState) {
 }
 
 function renderDecisions(decisions) {
+  const sig = JSON.stringify(Array.isArray(decisions) ? decisions : []);
+  if (sig === lastSectionSigs.decisions) return;
+  lastSectionSigs.decisions = sig;
+
   const tbody = document.getElementById("decisions-tbody");
   const empty = document.getElementById("decisions-empty");
   clearNode(tbody);
@@ -242,24 +259,29 @@ function renderDecisions(decisions) {
 }
 
 function renderAudit(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const errorsOnly = document.getElementById("errors-only").checked;
+  const sig = JSON.stringify({ list, selectedAgentId, errorsOnly });
+  if (sig === lastSectionSigs.audit) return;
+  lastSectionSigs.audit = sig;
+
   const tbody = document.getElementById("audit-tbody");
   const empty = document.getElementById("audit-empty");
   const countEl = document.getElementById("audit-count");
   const agentBadge = document.getElementById("audit-agent-badge");
-  const errorsOnly = document.getElementById("errors-only").checked;
 
   clearNode(tbody);
 
-  let list = Array.isArray(entries) ? entries : [];
+  let activeList = list;
   if (selectedAgentId) {
-    list = list.filter((e) => e.conversationId === selectedAgentId);
+    activeList = activeList.filter((e) => e.conversationId === selectedAgentId);
     agentBadge.hidden = false;
     agentBadge.textContent = `Ajan: ${selectedAgentId.slice(0, 8)}`;
   } else {
     agentBadge.hidden = true;
   }
 
-  const filtered = errorsOnly ? list.filter((e) => e.exitStatus === "error") : list;
+  const filtered = errorsOnly ? activeList.filter((e) => e.exitStatus === "error") : activeList;
   countEl.textContent = `${filtered.length} kayıt`;
 
   if (filtered.length === 0) {
@@ -402,13 +424,18 @@ function renderStaging(data) {
       video.className = "staging-video";
       video.controls = true;
       video.setAttribute("loading", "lazy");
-      video.preload = "metadata";
+      video.preload = "none";
       video.playsInline = true;
       video.width = 270;
       video.height = 480;
       if (isSafeMediaPath(item.posterUrl)) {
         video.poster = item.posterUrl;
       }
+      video.addEventListener("play", () => {
+        for (const other of grid.querySelectorAll("video")) {
+          if (other !== video && !other.paused) other.pause();
+        }
+      });
       const source = document.createElement("source");
       source.src = item.videoUrl;
       source.type = "video/mp4";
@@ -523,13 +550,30 @@ async function sendControlAction(endpoint, payload) {
   await fetchSnapshot();
 }
 
+function isVideoOrDialogActive() {
+  const grid = document.getElementById("staging-grid");
+  if (grid) {
+    for (const v of grid.querySelectorAll("video")) {
+      if (!v.paused && !v.ended) return true;
+    }
+  }
+  for (const dlg of document.querySelectorAll("dialog")) {
+    if (dlg.open) return true;
+  }
+  return false;
+}
+
 function updatePolling() {
   if (pollTimer !== null) {
     clearInterval(pollTimer);
     pollTimer = null;
   }
   if (document.getElementById("auto-refresh").checked) {
-    pollTimer = setInterval(fetchSnapshot, POLL_INTERVAL_MS);
+    pollTimer = setInterval(() => {
+      if (!isVideoOrDialogActive()) {
+        fetchSnapshot();
+      }
+    }, POLL_INTERVAL_MS);
   }
 }
 
