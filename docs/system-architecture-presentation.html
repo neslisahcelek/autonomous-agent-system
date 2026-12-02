@@ -9,48 +9,48 @@
     :root {
       color-scheme: light dark;
 
-      --bg-light: #f4f7fb;
-      --bg-dark: #0a0f1a;
-      --surface-light: #ffffff;
-      --surface-dark: #121b2d;
-      --surface-alt-light: #edf2f8;
-      --surface-alt-dark: #19243b;
-      --border-light: #d6e0ee;
-      --border-dark: #283858;
-      --text-light: #122036;
-      --text-dark: #edf2fb;
-      --muted-light: #4d607d;
-      --muted-dark: #9fb1cf;
+      --bg-light: #f6f4ef;
+      --bg-dark: #171a19;
+      --surface-light: #fdfcf9;
+      --surface-dark: #1f2422;
+      --surface-alt-light: #eeebe3;
+      --surface-alt-dark: #262c2a;
+      --border-light: #ddd8cc;
+      --border-dark: #343c39;
+      --text-light: #2c302e;
+      --text-dark: #e8e6df;
+      --muted-light: #636b67;
+      --muted-dark: #9ea8a3;
 
-      --accent-light: #1d4ed8;
-      --accent-dark: #60a5fa;
-      --accent-soft-light: #dbeafe;
-      --accent-soft-dark: #162b52;
+      --accent-light: #3a6b6e;
+      --accent-dark: #7eb2b4;
+      --accent-soft-light: #e5f0ef;
+      --accent-soft-dark: #1f3233;
 
-      --ok-light: #15803d;
-      --ok-dark: #4ade80;
-      --ok-soft-light: #dcfce7;
-      --ok-soft-dark: #103524;
+      --ok-light: #3f6f52;
+      --ok-dark: #86b898;
+      --ok-soft-light: #e7f1ea;
+      --ok-soft-dark: #1e3026;
 
-      --warn-light: #b45309;
-      --warn-dark: #fbbf24;
-      --warn-soft-light: #fef3c7;
-      --warn-soft-dark: #3b2a11;
+      --warn-light: #9a6b32;
+      --warn-dark: #d4ae76;
+      --warn-soft-light: #f6eee0;
+      --warn-soft-dark: #332b1e;
 
-      --danger-light: #b91c1c;
-      --danger-dark: #f87171;
-      --danger-soft-light: #fee2e2;
-      --danger-soft-dark: #3d1620;
+      --danger-light: #9e4f48;
+      --danger-dark: #d18c84;
+      --danger-soft-light: #f6e8e6;
+      --danger-soft-dark: #352322;
 
-      --purple-light: #6d28d9;
-      --purple-dark: #c084fc;
-      --purple-soft-light: #ede9fe;
-      --purple-soft-dark: #2c1a49;
+      --purple-light: #665c85;
+      --purple-dark: #aba2c9;
+      --purple-soft-light: #eeecf5;
+      --purple-soft-dark: #282536;
 
-      --scroll-track-light: #e4ebf4;
-      --scroll-track-dark: #11192a;
-      --scroll-thumb-light: #7c8da8;
-      --scroll-thumb-dark: #55678a;
+      --scroll-track-light: #ebe7de;
+      --scroll-track-dark: #1c201f;
+      --scroll-thumb-light: #b5afa2;
+      --scroll-thumb-dark: #4b5551;
 
       --bg: var(--bg-light);
       --surface: var(--surface-light);
@@ -124,6 +124,50 @@
         --scroll-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
         --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
       }
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --accent-soft: var(--accent-soft-light);
+      --ok: var(--ok-light);
+      --ok-soft: var(--ok-soft-light);
+      --warn: var(--warn-light);
+      --warn-soft: var(--warn-soft-light);
+      --danger: var(--danger-light);
+      --danger-soft: var(--danger-soft-light);
+      --purple: var(--purple-light);
+      --purple-soft: var(--purple-soft-light);
+      --scroll-track: var(--scroll-track-light);
+      --scroll-thumb: var(--scroll-thumb-light);
+    }
+
+    :root[data-theme="dark"] {
+      color-scheme: dark;
+      --bg: var(--bg-dark);
+      --surface: var(--surface-dark);
+      --surface-alt: var(--surface-alt-dark);
+      --border: var(--border-dark);
+      --text: var(--text-dark);
+      --muted: var(--muted-dark);
+      --accent: var(--accent-dark);
+      --accent-soft: var(--accent-soft-dark);
+      --ok: var(--ok-dark);
+      --ok-soft: var(--ok-soft-dark);
+      --warn: var(--warn-dark);
+      --warn-soft: var(--warn-soft-dark);
+      --danger: var(--danger-dark);
+      --danger-soft: var(--danger-soft-dark);
+      --purple: var(--purple-dark);
+      --purple-soft: var(--purple-soft-dark);
+      --scroll-track: var(--scroll-track-dark);
+      --scroll-thumb: var(--scroll-thumb-dark);
     }
 
     *, *::before, *::after {
@@ -631,11 +675,11 @@
     pre {
       margin: 0.7rem 0 0;
       padding: 0.9rem 1.05rem;
-      background: #0d1526;
-      color: #e2e8f0;
+      background: #232826;
+      color: #e6e4dc;
       color-scheme: dark;
       border-radius: var(--radius-sm);
-      border: 1px solid #24324d;
+      border: 1px solid #353d3a;
       overflow-x: auto;
       font-family: var(--font-mono);
       font-size: 0.82rem;
@@ -685,6 +729,7 @@
       <button type="button" class="btn btn-primary" id="btn-next" aria-label="Sonraki slayt">Sonraki &rarr;</button>
       <button type="button" class="btn" id="btn-toggle-details" aria-expanded="false">Ayrıntıları Aç</button>
       <button type="button" class="btn" id="btn-overview" aria-pressed="false">Tüm Slaytlar</button>
+      <button type="button" class="btn" id="btn-theme" aria-label="Temayı değiştir">Açık Mod</button>
     </div>
   </header>
 
@@ -1449,6 +1494,17 @@ python -I -B -X utf8 -m unittest discover -s tests -v</code></pre>
         <p class="visual-caption">El değmeden (otonom) Copilot CLI koşusu asla ana şirket bilgisayarında değil, yalnızca izole DevContainer içinde yapılır.</p>
       </div>
 
+      <div class="speak-box">
+        <p>
+          <strong>Proje Tamamen Nasıl Yürütülür? (Tek Prompt Yerine Task Kuyruğu):</strong>
+          Tüm projeyi tek bir dev oturumda yazdırmak bağlam bozulmasına (<em>context rot</em>) yol açar. Doğru akış iki adımlıdır:
+          (1) Ana hatları <strong>@planner</strong>'a verirsin, o tüm projeyi test edilebilir küçük task'lara bölüp
+          <code>.agent-state/task_state.json</code> içine yazar.
+          (2) Sen yalnızca bu planı onaylarsın; ardından dış döngü her task'ı sırayla <strong>taze bağlamla (fresh context)</strong>
+          kodlar, doğrular ve commit'ler. Kod yazmana gerek kalmaz; bir task takılırsa öncekiler sağlam kalır.
+        </p>
+      </div>
+
       <details class="slide-details">
         <summary>Ayrıntılar: Copilot CLI Otonom Koşu Kontrol Listesi</summary>
         <div class="details-body">
@@ -1565,6 +1621,39 @@ python -I -B -X utf8 -m unittest discover -s tests -v</code></pre>
           }
         }
       });
+
+      const btnTheme = document.getElementById("btn-theme");
+
+      function getCurrentTheme() {
+        const attr = document.documentElement.dataset.theme;
+        if (attr === "light" || attr === "dark") return attr;
+        return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+
+      function applyTheme(theme, persist) {
+        document.documentElement.dataset.theme = theme;
+        if (btnTheme) {
+          btnTheme.textContent = theme === "dark" ? "Açık Mod" : "Koyu Mod";
+          btnTheme.setAttribute("aria-pressed", String(theme === "light"));
+        }
+        if (persist) {
+          try { localStorage.setItem("deck-theme", theme); } catch (_) {}
+        }
+      }
+
+      let savedTheme = null;
+      try { savedTheme = localStorage.getItem("deck-theme"); } catch (_) {}
+      if (savedTheme === "light" || savedTheme === "dark") {
+        applyTheme(savedTheme, false);
+      } else if (btnTheme) {
+        btnTheme.textContent = getCurrentTheme() === "dark" ? "Açık Mod" : "Koyu Mod";
+      }
+
+      if (btnTheme) {
+        btnTheme.addEventListener("click", () => {
+          applyTheme(getCurrentTheme() === "dark" ? "light" : "dark", true);
+        });
+      }
 
       goToSlide(0, false);
       syncDetailsButton();
