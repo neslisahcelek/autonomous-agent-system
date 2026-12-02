@@ -55,16 +55,28 @@ autonomous-agent-system/
 ## Temel Mimari İlkeler
 
 ```mermaid
-flowchart LR
-    User["Kullanici / Hedef"] --> Plan["@planner + Durum Dosyasi (.agent-state/task_state.json)"]
-    Plan --> Guard["PreToolUse Hook (pre_tool_guard.py - Fail-Closed)"]
-    Guard -->|"ALLOW"| Exec["@implementer (Tek Yazar) / @verifier & Salt-Okunur Alt-Ajanlar"]
-    Guard -->|"FORCE_ASK"| Approval["Insan Onayi (HITL)"]
-    Guard -->|"DENY"| Block["Sert Engel + Guvenlik Gunlugu"]
-    Exec --> Audit["PostToolUse Hook (post_tool_audit.py - Redaction + treeFingerprint Kanit)"]
-    Audit --> Breaker["PreInvocation / Stop Devre Kesici (loop_circuit_breaker.py)"]
-    Breaker -->|"Kanitli PASS (exit 0)"| Done["Temiz Git Commit ve Teslim"]
-    Breaker -->|"Limit / Hata / INCONCLUSIVE"| Escalate["Insana Eskalasyon"]
+flowchart TB
+    subgraph Flow["1. Gorev Akisi (Sirali Roller)"]
+        direction LR
+        User["Kullanici / Hedef"] --> Planner["@planner (Task'lari .agent-state/task_state.json'a yazar)"]
+        Planner --> Impl["@implementer (Tek Yazar, kodlar & test eder)"]
+        Impl --> Verifier["@verifier (Bagimsiz dogrular)"]
+        Verifier -->|"Kod/Test Hatasi (Orchestrator -> Duzeltme)"| Impl
+        Verifier -->|"Plan/Mimari Hatasi (Orchestrator -> Re-plan)"| Planner
+        Verifier -->|"Kanitli PASS (exit 0)"| Done["Temiz Git Commit & Teslim"]
+    end
+
+    subgraph Hooks["2. Her Tool Cagrisinda Calisan Kontrol Katmani (*)"]
+        direction LR
+        Guard["PreToolUse Guard (pre_tool_guard.py - Fail-Closed)"] -->|"ALLOW"| Tool["Tool Calisir (Dosya / Komut / Test)"]
+        Guard -->|"FORCE_ASK"| Approval["Insan Onayi (HITL)"]
+        Guard -->|"DENY"| Block["Sert Engel + Log"]
+        Tool --> Audit["PostToolUse Audit (Redaction + treeFingerprint)"]
+        Audit --> Breaker["Circuit Breaker (PreInvocation / Stop)"]
+        Breaker -->|"Limit / Hata / INCONCLUSIVE"| Escalate["Insana Eskalasyon"]
+    end
+
+    Flow -->|"Tum rollerin her dosya / komut cagrisi (*)"| Guard
 ```
 
 1. **Önce Deterministik Kontrol Düzlemi, Sonra LLM:** İzin sınırları, yıkıcı komut engelleme, gizli anahtar koruması, döngü limitleri ve doğrulama kararları prompt tavsiyesine değil, `python -I -B -X utf8` ile izole çalışan fail-closed hook'lara emanet edilir.

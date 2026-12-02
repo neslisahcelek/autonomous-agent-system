@@ -944,127 +944,171 @@
 
       <div class="speak-box">
         <p>
-          Görev önce <strong>@planner</strong> ile <code>.agent-state/task_state.json</code> dosyasına planlanır.
-          Ardından her dosya ve komut <strong>PreToolUse Guard</strong>'dan geçer: <code>ALLOW</code> alan işleri
-          <strong>@implementer</strong> ve <strong>@verifier</strong> yürütür, <code>FORCE_ASK</code> insan onayına,
-          <code>DENY</code> sert engele gider. Sonuç <strong>PostToolUse Audit</strong> ve <strong>Circuit Breaker</strong>
-          onayından geçerek teslim edilir veya insana eskalasyon yapılır.
+          Üst katmanda görev sırası nettir: <strong>@planner</strong> hedefi <code>.agent-state/task_state.json</code>
+          task'larına böler, <strong>@implementer</strong> tek yazar olarak kodlar, <strong>@verifier</strong> bağımsız doğrular.
+          <strong>@verifier</strong> onaylamazsa yönlendirmeyi <strong>Orchestrator</strong> yapar: kod/test hatasıysa
+          <strong>@implementer</strong>'a, plan/mimari hatasıysa <strong>@planner</strong>'a geri döner; aynı hata 3 kez
+          tekrarlanırsa <strong>Circuit Breaker</strong> döngüyü kesip insana eskalasyon yapar.
         </p>
       </div>
 
-      <div class="visual-stage" role="img" aria-label="README mimarisiyle birebir soldan sağa uçtan uca hook ve karar akış şeması">
-        <svg viewBox="0 0 980 248" xmlns="http://www.w3.org/2000/svg">
+      <div class="visual-stage" role="img" aria-label="İki katmanlı mimari şema: Üstte görev akışı ile Verifier ret durumunda kod hatasında Implementer, plan hatasında Planner dönüş döngüleri; altta tüm rollerin her tool çağrısında geçtiği PreToolUse Guard, PostToolUse Audit ve Circuit Breaker katmanı">
+        <svg viewBox="0 0 980 386" xmlns="http://www.w3.org/2000/svg">
           <defs>
             <marker id="arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
               <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"/>
             </marker>
           </defs>
 
-          <!-- Main spine arrows (User -> Planner -> Guard) -->
-          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2" fill="none">
-            <line x1="104" y1="124" x2="122" y2="124" marker-end="url(#arr3)"/>
-            <line x1="246" y1="124" x2="264" y2="124" marker-end="url(#arr3)"/>
-            <line x1="610" y1="44" x2="632" y2="44" marker-end="url(#arr3)"/>
-            <line x1="701" y1="76" x2="701" y2="114" marker-end="url(#arr3)"/>
-          </g>
+          <!-- LAYER 1 FRAME: TASK FLOW -->
+          <rect x="10" y="14" width="960" height="144" rx="12" fill="var(--surface)" stroke="var(--border)" stroke-width="1.5"/>
+          <rect x="24" y="4" width="228" height="20" rx="10" fill="var(--accent)"/>
+          <text x="138" y="17.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#ffffff">1. GÖREV AKIŞI (SIRALI ROLLER)</text>
 
-          <!-- Guard -> ALLOW (green) -->
-          <g style="color: var(--ok);" stroke="currentColor" stroke-width="2.2" fill="none">
-            <path d="M 388 106 L 410 106 L 410 44 L 462 44" marker-end="url(#arr3)"/>
+          <!-- Feedback loop 1 (Outer): Plan/Arch failure -> @planner -->
+          <g style="color: var(--warn);" stroke="currentColor" stroke-width="1.8" stroke-dasharray="4 3" fill="none">
+            <path d="M 684 80 L 684 32 L 263 32 L 263 76" marker-end="url(#arr3)"/>
           </g>
-          <rect x="404" y="23" width="48" height="17" rx="8.5" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1"/>
-          <text x="428" y="34.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--ok)">ALLOW</text>
+          <rect x="332" y="23" width="226" height="18" rx="9" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1"/>
+          <text x="445" y="35" text-anchor="middle" font-size="8.5" font-weight="800" fill="var(--warn)">Plan / Mimari Hatası &rarr; @planner (Re-plan)</text>
 
-          <!-- Guard -> FORCE_ASK (amber) -->
-          <g style="color: var(--warn);" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" fill="none">
-            <line x1="388" y1="124" x2="462" y2="124" marker-end="url(#arr3)"/>
-          </g>
-          <rect x="392" y="102" width="68" height="17" rx="8.5" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1"/>
-          <text x="426" y="113.5" text-anchor="middle" font-size="9" font-weight="800" fill="var(--warn)">FORCE_ASK</text>
-
-          <!-- Guard -> DENY (red) -->
+          <!-- Feedback loop 2 (Inner): Code/Test failure -> @implementer -->
           <g style="color: var(--danger);" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" fill="none">
-            <path d="M 388 142 L 410 142 L 410 200 L 462 200" marker-end="url(#arr3)"/>
+            <path d="M 648 80 L 648 56 L 472 56 L 472 76" marker-end="url(#arr3)"/>
           </g>
-          <rect x="406" y="205" width="44" height="17" rx="8.5" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1"/>
-          <text x="428" y="216.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--danger)">DENY</text>
+          <rect x="484" y="47" width="152" height="18" rx="9" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1"/>
+          <text x="560" y="59" text-anchor="middle" font-size="8.5" font-weight="800" fill="var(--danger)">Kod / Test Hatası &rarr; Düzeltme</text>
 
-          <!-- Breaker -> PASS (green) -->
+          <!-- Layer 1 Arrows -->
+          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2" fill="none">
+            <line x1="142" y1="112" x2="168" y2="112" marker-end="url(#arr3)"/>
+            <line x1="354" y1="112" x2="380" y2="112" marker-end="url(#arr3)"/>
+            <line x1="560" y1="112" x2="586" y2="112" marker-end="url(#arr3)"/>
+          </g>
           <g style="color: var(--ok);" stroke="currentColor" stroke-width="2.2" fill="none">
-            <path d="M 768 138 L 792 138 L 792 122 L 816 122" marker-end="url(#arr3)"/>
+            <line x1="742" y1="112" x2="788" y2="112" marker-end="url(#arr3)"/>
           </g>
-          <rect x="774" y="100" width="40" height="17" rx="8.5" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1"/>
-          <text x="794" y="111.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--ok)">PASS</text>
+          <rect x="746" y="91" width="38" height="16" rx="8" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1"/>
+          <text x="765" y="102" text-anchor="middle" font-size="8.5" font-weight="800" fill="var(--ok)">PASS</text>
 
-          <!-- Breaker -> Escalate (amber) -->
+          <!-- Layer 1 Nodes -->
+          <rect x="24" y="80" width="118" height="64" rx="10" fill="var(--surface-alt)" stroke="var(--border)" stroke-width="1.6"/>
+          <text x="83" y="107" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">Kullanıcı</text>
+          <text x="83" y="125" text-anchor="middle" font-size="9.5" fill="var(--muted)">Hedef &amp; Görev</text>
+
+          <rect x="172" y="80" width="182" height="64" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+          <text x="263" y="103" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">@planner</text>
+          <text x="263" y="119" text-anchor="middle" font-size="9.5" fill="var(--muted)">Task'ları task_state.json'a</text>
+          <text x="263" y="132" text-anchor="middle" font-size="9.5" fill="var(--muted)">bölüp yazar</text>
+
+          <rect x="384" y="80" width="176" height="64" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
+          <text x="472" y="103" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">@implementer</text>
+          <text x="472" y="119" text-anchor="middle" font-size="9.5" fill="var(--muted)">Tek yazar, task'ı kodlar</text>
+          <text x="472" y="132" text-anchor="middle" font-size="9.5" fill="var(--muted)">&amp; test eder</text>
+
+          <rect x="590" y="80" width="152" height="64" rx="10" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="2"/>
+          <text x="666" y="103" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">@verifier</text>
+          <text x="666" y="119" text-anchor="middle" font-size="9.5" fill="var(--muted)">Bağımsız doğrular</text>
+          <text x="666" y="132" text-anchor="middle" font-size="9.5" fill="var(--muted)">(read-only kanıt)</text>
+
+          <rect x="792" y="80" width="164" height="64" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
+          <text x="874" y="107" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--ok)">Temiz Commit &amp; Teslim</text>
+          <text x="874" y="125" text-anchor="middle" font-size="9.5" fill="var(--muted)">Kanıtlı PASS (exit 0)</text>
+
+          <!-- CONNECTOR: ALL 3 ROLES -> PRETOOLUSE GUARD -->
+          <g style="color: var(--danger);" stroke="currentColor" stroke-width="1.8" stroke-dasharray="4 3" fill="none">
+            <line x1="263" y1="144" x2="263" y2="178"/>
+            <line x1="472" y1="144" x2="472" y2="178"/>
+            <line x1="666" y1="144" x2="666" y2="178"/>
+            <line x1="97" y1="178" x2="666" y2="178"/>
+            <line x1="97" y1="178" x2="97" y2="254" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="330" y="168" width="290" height="20" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1"/>
+          <text x="475" y="181.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--danger)">Tüm rollerin her dosya / komut çağrısı (*)</text>
+
+          <!-- LAYER 2 FRAME: HOOK CONTROL PLANE -->
+          <rect x="10" y="204" width="960" height="172" rx="12" fill="var(--surface)" stroke="var(--danger)" stroke-width="1.6" stroke-dasharray="6 4"/>
+          <rect x="24" y="194" width="330" height="20" rx="10" fill="var(--danger)"/>
+          <text x="189" y="207.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="#ffffff">2. HER TOOL ÇAĞRISINDA ÇALIŞAN KONTROL KATMANI</text>
+
+          <!-- Guard Node -->
+          <rect x="24" y="258" width="146" height="68" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="2"/>
+          <text x="97" y="280" text-anchor="middle" font-size="9" font-weight="800" fill="var(--danger)">FAIL-CLOSED KAPI</text>
+          <text x="97" y="297" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">PreToolUse Guard</text>
+          <text x="97" y="313" text-anchor="middle" font-size="9" fill="var(--muted)">pre_tool_guard.py</text>
+
+          <!-- Guard -> ALLOW / FORCE_ASK / DENY -->
+          <g style="color: var(--ok);" stroke="currentColor" stroke-width="2.2" fill="none">
+            <path d="M 170 276 L 194 276 L 194 246 L 250 246" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="190" y="226" width="48" height="16" rx="8" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1"/>
+          <text x="214" y="237" text-anchor="middle" font-size="9" font-weight="800" fill="var(--ok)">ALLOW</text>
+
           <g style="color: var(--warn);" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" fill="none">
-            <path d="M 768 166 L 792 166 L 792 198 L 816 198" marker-end="url(#arr3)"/>
+            <line x1="170" y1="296" x2="250" y2="296" marker-end="url(#arr3)"/>
           </g>
-          <rect x="770" y="203" width="48" height="17" rx="8.5" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1"/>
-          <text x="794" y="214.5" text-anchor="middle" font-size="9" font-weight="800" fill="var(--warn)">HATA</text>
+          <rect x="176" y="276" width="66" height="16" rx="8" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1"/>
+          <text x="209" y="287" text-anchor="middle" font-size="8.5" font-weight="800" fill="var(--warn)">FORCE_ASK</text>
 
-          <!-- Col 1: User -->
-          <rect x="10" y="92" width="94" height="64" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.8"/>
-          <text x="57" y="118" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">Kullanıcı</text>
-          <text x="57" y="135" text-anchor="middle" font-size="10" fill="var(--muted)">Hedef &amp; Görev</text>
+          <g style="color: var(--danger);" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" fill="none">
+            <path d="M 170 312 L 194 312 L 194 344 L 250 344" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="192" y="348" width="44" height="16" rx="8" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1"/>
+          <text x="214" y="359" text-anchor="middle" font-size="9" font-weight="800" fill="var(--danger)">DENY</text>
 
-          <!-- Col 2: Planner -->
-          <rect x="124" y="92" width="122" height="64" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
-          <text x="185" y="115" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">@planner</text>
-          <text x="185" y="131" text-anchor="middle" font-size="9.5" fill="var(--muted)">.agent-state/</text>
-          <text x="185" y="144" text-anchor="middle" font-size="9.5" fill="var(--muted)">task_state.json</text>
+          <!-- Layer 2 Col 2 -->
+          <rect x="254" y="223" width="156" height="46" rx="9" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.8"/>
+          <text x="332" y="243" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text)">Tool Çalışır</text>
+          <text x="332" y="259" text-anchor="middle" font-size="9" fill="var(--muted)">Dosya / Komut / Test</text>
 
-          <!-- Col 3: PreToolUse Guard -->
-          <rect x="266" y="92" width="122" height="64" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="2"/>
-          <text x="327" y="115" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">PreToolUse</text>
-          <text x="327" y="131" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--danger)">Fail-Closed</text>
-          <text x="327" y="144" text-anchor="middle" font-size="9" fill="var(--muted)">pre_tool_guard.py</text>
+          <rect x="254" y="277" width="156" height="38" rx="9" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1.6"/>
+          <text x="332" y="300" text-anchor="middle" font-size="10.5" font-weight="800" fill="var(--warn)">İnsan Onayı (HITL)</text>
 
-          <!-- Col 4 Top: Implementer / Verifier -->
-          <rect x="466" y="12" width="144" height="64" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
-          <text x="538" y="36" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text)">@implementer / @verifier</text>
-          <text x="538" y="52" text-anchor="middle" font-size="9.5" fill="var(--muted)">Tek Yazar + Salt-Okunur</text>
-          <text x="538" y="65" text-anchor="middle" font-size="9" fill="var(--muted)">readonly_subagent</text>
+          <rect x="254" y="324" width="156" height="38" rx="9" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.6"/>
+          <text x="332" y="347" text-anchor="middle" font-size="10.5" font-weight="800" fill="var(--danger)">Sert Engel + Log</text>
 
-          <!-- Col 4 Mid: HITL -->
-          <rect x="466" y="92" width="144" height="64" rx="10" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1.8"/>
-          <text x="538" y="119" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--warn)">İnsan Onayı (HITL)</text>
-          <text x="538" y="137" text-anchor="middle" font-size="9.5" fill="var(--muted)">Riskli işlemde sorar</text>
+          <!-- Tool -> PostToolUse -> Circuit Breaker -> Continue / Escalate -->
+          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2" fill="none">
+            <line x1="410" y1="246" x2="436" y2="246" marker-end="url(#arr3)"/>
+            <line x1="604" y1="246" x2="630" y2="246" marker-end="url(#arr3)"/>
+          </g>
+          <g style="color: var(--ok);" stroke="currentColor" stroke-width="2" fill="none">
+            <line x1="794" y1="246" x2="820" y2="246" marker-end="url(#arr3)"/>
+          </g>
+          <g style="color: var(--warn);" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" fill="none">
+            <line x1="714" y1="269" x2="714" y2="314" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="630" y="282" width="168" height="17" rx="8.5" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1"/>
+          <text x="714" y="293.5" text-anchor="middle" font-size="8.5" font-weight="800" fill="var(--warn)">Limit / Hata / INCONCLUSIVE</text>
 
-          <!-- Col 4 Bot: Block -->
-          <rect x="466" y="168" width="144" height="64" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.8"/>
-          <text x="538" y="195" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--danger)">Sert Engel + Log</text>
-          <text x="538" y="213" text-anchor="middle" font-size="9.5" fill="var(--muted)">Ajan hook'u atlayamaz</text>
+          <!-- PostToolUse -->
+          <rect x="440" y="223" width="164" height="46" rx="9" fill="var(--surface-alt)" stroke="var(--accent)" stroke-width="1.8"/>
+          <text x="522" y="243" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text)">PostToolUse Audit</text>
+          <text x="522" y="259" text-anchor="middle" font-size="9" fill="var(--muted)">Redaction + treeFingerprint</text>
 
-          <!-- Col 5 Top: PostToolUse Audit -->
-          <rect x="634" y="12" width="134" height="64" rx="10" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>
-          <text x="701" y="36" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">PostToolUse</text>
-          <text x="701" y="52" text-anchor="middle" font-size="9.5" fill="var(--muted)">Redaction + Kanıt</text>
-          <text x="701" y="65" text-anchor="middle" font-size="9" fill="var(--muted)">treeFingerprint</text>
+          <!-- Circuit Breaker -->
+          <rect x="634" y="223" width="160" height="46" rx="9" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="1.8"/>
+          <text x="714" y="243" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text)">Circuit Breaker</text>
+          <text x="714" y="259" text-anchor="middle" font-size="9" fill="var(--muted)">PreInvocation / Stop (6 limit)</text>
 
-          <!-- Col 5 Bot: Circuit Breaker -->
-          <rect x="634" y="118" width="134" height="68" rx="10" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="2"/>
-          <text x="701" y="140" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--purple)">PREINVOCATION / STOP</text>
-          <text x="701" y="157" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">Circuit Breaker</text>
-          <text x="701" y="173" text-anchor="middle" font-size="9.5" fill="var(--muted)">6 boyutlu limit</text>
+          <!-- Continue -->
+          <rect x="824" y="223" width="132" height="46" rx="9" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.8"/>
+          <text x="890" y="243" text-anchor="middle" font-size="10.5" font-weight="800" fill="var(--ok)">Akışa Devam</text>
+          <text x="890" y="259" text-anchor="middle" font-size="9" fill="var(--muted)">Limit içi, temiz</text>
 
-          <!-- Col 6 Upper: PASS -->
-          <rect x="820" y="92" width="150" height="60" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
-          <text x="895" y="117" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--ok)">Temiz Commit &amp; Teslim</text>
-          <text x="895" y="135" text-anchor="middle" font-size="9.5" fill="var(--muted)">Kanıtlı PASS (exit 0)</text>
-
-          <!-- Col 6 Lower: Escalate -->
-          <rect x="820" y="168" width="150" height="60" rx="10" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="2"/>
-          <text x="895" y="193" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--warn)">İnsana Eskalasyon</text>
-          <text x="895" y="211" text-anchor="middle" font-size="9" fill="var(--muted)">Limit / Hata / INCONCLUSIVE</text>
+          <!-- Escalate -->
+          <rect x="614" y="318" width="200" height="44" rx="9" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1.8"/>
+          <text x="714" y="338" text-anchor="middle" font-size="11" font-weight="800" fill="var(--warn)">İnsana Eskalasyon</text>
+          <text x="714" y="353" text-anchor="middle" font-size="9" fill="var(--muted)">Döngü durur, özet bırakır</text>
         </svg>
-        <p class="visual-caption">README.md mimari akışının soldan sağa görsel karşılığı: güvenlik kararları prompt tavsiyesiyle değil, izole Python hook'larıyla zorlanır.</p>
+        <p class="visual-caption">Yönlendirme kararı Orchestrator'dadır: kod/test hatası @implementer'a, plan/mimari hatası @planner'a, 3 kez tekrarlanan tıkanma Circuit Breaker ile insana gider.</p>
       </div>
 
       <details class="slide-details">
         <summary>Ayrıntılar: Hangi Dosya Hangi Adımı Yönetiyor?</summary>
         <div class="details-body">
           <ul>
+            <li><strong>Yönlendirme Kararı (Orchestrator):</strong> <code>@verifier</code> onaylamazsa hata türüne göre karar verir — kod/test hatasında doğrudan <code>@implementer</code> düzeltir; kapsam/mimari hatasında <code>@planner</code> planı revize eder.</li>
             <li><strong>Adım 1 (Anayasa):</strong> <code>plugins/autonomous-core/rules/AGENTS.md</code> (47 satır) ve 5 modüler <code>SKILL.md</code> becerisi (yalnızca gerektiğinde yüklenir).</li>
             <li><strong>Adım 2 (Sigorta):</strong> <code>hooks/loop_circuit_breaker.py --event pre-invocation</code> — maksimum 25 tur, 4 ardışık hata, 30 çağrı/dk, 20 dk süre, 3 aynı tekrar ve 5 ilerlemesiz adım limitleri.</li>
             <li><strong>Adım 3 (X-Ray):</strong> <code>hooks/pre_tool_guard.py</code> — her araç çağrısında <code>python -I -B -X utf8</code> izolasyonuyla çalışır; hata olursa varsayılan olarak engeller (<em>fail-closed</em>).</li>
