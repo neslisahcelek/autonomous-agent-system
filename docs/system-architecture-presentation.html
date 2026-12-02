@@ -1,0 +1,1574 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Autonomous Agent System</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+
+      --bg-light: #f4f7fb;
+      --bg-dark: #0a0f1a;
+      --surface-light: #ffffff;
+      --surface-dark: #121b2d;
+      --surface-alt-light: #edf2f8;
+      --surface-alt-dark: #19243b;
+      --border-light: #d6e0ee;
+      --border-dark: #283858;
+      --text-light: #122036;
+      --text-dark: #edf2fb;
+      --muted-light: #4d607d;
+      --muted-dark: #9fb1cf;
+
+      --accent-light: #1d4ed8;
+      --accent-dark: #60a5fa;
+      --accent-soft-light: #dbeafe;
+      --accent-soft-dark: #162b52;
+
+      --ok-light: #15803d;
+      --ok-dark: #4ade80;
+      --ok-soft-light: #dcfce7;
+      --ok-soft-dark: #103524;
+
+      --warn-light: #b45309;
+      --warn-dark: #fbbf24;
+      --warn-soft-light: #fef3c7;
+      --warn-soft-dark: #3b2a11;
+
+      --danger-light: #b91c1c;
+      --danger-dark: #f87171;
+      --danger-soft-light: #fee2e2;
+      --danger-soft-dark: #3d1620;
+
+      --purple-light: #6d28d9;
+      --purple-dark: #c084fc;
+      --purple-soft-light: #ede9fe;
+      --purple-soft-dark: #2c1a49;
+
+      --scroll-track-light: #e4ebf4;
+      --scroll-track-dark: #11192a;
+      --scroll-thumb-light: #7c8da8;
+      --scroll-thumb-dark: #55678a;
+
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --border: var(--border-light);
+      --text: var(--text-light);
+      --muted: var(--muted-light);
+      --accent: var(--accent-light);
+      --accent-soft: var(--accent-soft-light);
+      --ok: var(--ok-light);
+      --ok-soft: var(--ok-soft-light);
+      --warn: var(--warn-light);
+      --warn-soft: var(--warn-soft-light);
+      --danger: var(--danger-light);
+      --danger-soft: var(--danger-soft-light);
+      --purple: var(--purple-light);
+      --purple-soft: var(--purple-soft-light);
+      --scroll-track: var(--scroll-track-light);
+      --scroll-thumb: var(--scroll-thumb-light);
+
+      --radius: 16px;
+      --radius-sm: 10px;
+      --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      --font-mono: ui-monospace, "Cascadia Code", "Fira Code", Consolas, monospace;
+
+      accent-color: var(--accent);
+      scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: var(--bg-dark);
+        --surface: var(--surface-dark);
+        --surface-alt: var(--surface-alt-dark);
+        --border: var(--border-dark);
+        --text: var(--text-dark);
+        --muted: var(--muted-dark);
+        --accent: var(--accent-dark);
+        --accent-soft: var(--accent-soft-dark);
+        --ok: var(--ok-dark);
+        --ok-soft: var(--ok-soft-dark);
+        --warn: var(--warn-dark);
+        --warn-soft: var(--warn-soft-dark);
+        --danger: var(--danger-dark);
+        --danger-soft: var(--danger-soft-dark);
+        --purple: var(--purple-dark);
+        --purple-soft: var(--purple-soft-dark);
+        --scroll-track: var(--scroll-track-dark);
+        --scroll-thumb: var(--scroll-thumb-dark);
+      }
+    }
+
+    @supports (color: light-dark(white, black)) {
+      :root {
+        --bg: light-dark(var(--bg-light), var(--bg-dark));
+        --surface: light-dark(var(--surface-light), var(--surface-dark));
+        --surface-alt: light-dark(var(--surface-alt-light), var(--surface-alt-dark));
+        --border: light-dark(var(--border-light), var(--border-dark));
+        --text: light-dark(var(--text-light), var(--text-dark));
+        --muted: light-dark(var(--muted-light), var(--muted-dark));
+        --accent: light-dark(var(--accent-light), var(--accent-dark));
+        --accent-soft: light-dark(var(--accent-soft-light), var(--accent-soft-dark));
+        --ok: light-dark(var(--ok-light), var(--ok-dark));
+        --ok-soft: light-dark(var(--ok-soft-light), var(--ok-soft-dark));
+        --warn: light-dark(var(--warn-light), var(--warn-dark));
+        --warn-soft: light-dark(var(--warn-soft-light), var(--warn-soft-dark));
+        --danger: light-dark(var(--danger-light), var(--danger-dark));
+        --danger-soft: light-dark(var(--danger-soft-light), var(--danger-soft-dark));
+        --purple: light-dark(var(--purple-light), var(--purple-dark));
+        --purple-soft: light-dark(var(--purple-soft-light), var(--purple-soft-dark));
+        --scroll-track: light-dark(var(--scroll-track-light), var(--scroll-track-dark));
+        --scroll-thumb: light-dark(var(--scroll-thumb-light), var(--scroll-thumb-dark));
+      }
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      line-height: 1.6;
+      min-height: 100%;
+    }
+
+    /* Header */
+    .deck-header {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.7rem 1.25rem;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.75rem;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      font-weight: 700;
+      font-size: 0.98rem;
+    }
+
+    .brand-dot {
+      width: 11px;
+      height: 11px;
+      border-radius: 50%;
+      background: var(--accent);
+      box-shadow: 0 0 0 4px var(--accent-soft);
+      flex: none;
+    }
+
+    .deck-controls {
+      display: flex;
+      align-items: center;
+      gap: 0.45rem;
+      flex-wrap: wrap;
+    }
+
+    .btn {
+      appearance: none;
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.42rem 0.78rem;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: var(--accent);
+      color: var(--accent);
+    }
+
+    .btn:disabled {
+      opacity: 0.42;
+      cursor: not-allowed;
+    }
+
+    .btn-primary {
+      background: var(--accent);
+      color: #ffffff;
+      border-color: var(--accent);
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      opacity: 0.92;
+      color: #ffffff;
+    }
+
+    .slide-counter {
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      color: var(--muted);
+      padding: 0.25rem 0.55rem;
+      background: var(--surface-alt);
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+
+    .progress-track {
+      height: 3px;
+      background: var(--border);
+      width: 100%;
+    }
+
+    .progress-bar {
+      height: 100%;
+      background: var(--accent);
+      width: 12.5%;
+      transition: width 0.22s ease;
+    }
+
+    /* Slide Nav */
+    .slide-nav {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0.42rem 1.25rem;
+      display: flex;
+      gap: 0.35rem;
+      overflow-x: auto;
+      scroll-snap-type: inline proximity;
+    }
+
+    .slide-nav-btn {
+      flex: none;
+      scroll-snap-align: start;
+      appearance: none;
+      background: transparent;
+      color: var(--muted);
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 0.42rem 0.75rem;
+      font-size: 0.83rem;
+      font-weight: 600;
+      cursor: pointer;
+      position: relative;
+      white-space: nowrap;
+    }
+
+    .slide-nav-btn:hover {
+      color: var(--text);
+      background: var(--surface-alt);
+    }
+
+    .slide-nav-btn[aria-current="step"] {
+      color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .slide-nav-btn[aria-current="step"]::after {
+      content: "";
+      position: absolute;
+      inset: auto 0.5rem 0;
+      border-block-end: 3px solid var(--accent);
+    }
+
+    /* Main Stage */
+    main.deck-stage {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 1.5rem 1.15rem 3.5rem;
+    }
+
+    .slide {
+      display: none;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 1.9rem 2.15rem;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.06);
+    }
+
+    .slide.is-active {
+      display: block;
+      animation: fadeSlide 0.2s ease-out;
+    }
+
+    body.overview-mode .slide {
+      display: block;
+      margin-bottom: 1.75rem;
+    }
+
+    @keyframes fadeSlide {
+      from { opacity: 0; transform: translateY(6px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .slide.is-active { animation: none; }
+      .progress-bar { transition: none; }
+    }
+
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.78rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--accent);
+      background: var(--accent-soft);
+      padding: 0.24rem 0.7rem;
+      border-radius: 999px;
+      margin-bottom: 0.75rem;
+    }
+
+    h1 {
+      margin: 0 0 0.7rem;
+      font-size: clamp(1.75rem, 3.2vw, 2.45rem);
+      line-height: 1.18;
+      letter-spacing: -0.025em;
+    }
+
+    h2 {
+      margin: 0 0 0.65rem;
+      font-size: clamp(1.38rem, 2.4vw, 1.92rem);
+      line-height: 1.22;
+      letter-spacing: -0.02em;
+    }
+
+    h3 {
+      margin: 0 0 0.35rem;
+      font-size: 1.02rem;
+      line-height: 1.3;
+    }
+
+    /* Direct-Read Speaker Box */
+    .speak-box {
+      background: var(--accent-soft);
+      border-left: 5px solid var(--accent);
+      border-radius: var(--radius-sm);
+      padding: 1rem 1.2rem;
+      margin: 0.75rem 0 1.25rem;
+    }
+
+    .speak-label {
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--accent);
+      margin-bottom: 0.3rem;
+    }
+
+    .speak-box p {
+      margin: 0;
+      font-size: 1.06rem;
+      line-height: 1.58;
+      color: var(--text);
+      font-weight: 500;
+    }
+
+    /* Visual Diagram Container */
+    .visual-stage {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1.1rem;
+      margin: 1rem 0 1.25rem;
+      overflow-x: auto;
+    }
+
+    .visual-stage svg {
+      display: block;
+      width: 100%;
+      min-width: 720px;
+      height: auto;
+    }
+
+    .visual-caption {
+      margin: 0.6rem 0 0;
+      font-size: 0.84rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    /* Simple Summary Cards */
+    .grid-2 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 0.95rem;
+      margin: 0.95rem 0;
+    }
+
+    .grid-3 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(235px, 1fr));
+      gap: 0.95rem;
+      margin: 0.95rem 0;
+    }
+
+    .grid-4 {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 0.85rem;
+      margin: 0.95rem 0;
+    }
+
+    .card {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 1rem 1.1rem;
+    }
+
+    .card p {
+      margin: 0.3rem 0 0;
+      font-size: 0.91rem;
+      color: var(--muted);
+    }
+
+    .card strong {
+      color: var(--text);
+    }
+
+    a.source-link {
+      color: var(--text);
+      text-decoration: underline;
+      text-decoration-color: var(--border);
+      text-underline-offset: 3px;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.25rem;
+    }
+
+    a.source-link:hover {
+      color: var(--accent);
+      text-decoration-color: var(--accent);
+    }
+
+    a.source-link::after {
+      content: "↗";
+      font-size: 0.8em;
+      color: var(--accent);
+    }
+
+    .link-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.35rem;
+      margin-top: 0.55rem;
+    }
+
+    a.ref-chip {
+      font-size: 0.76rem;
+      font-weight: 600;
+      color: var(--accent);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.14rem 0.45rem;
+      text-decoration: none;
+    }
+
+    a.ref-chip:hover {
+      border-color: var(--accent);
+      background: var(--accent-soft);
+    }
+
+    .details-body a {
+      color: var(--accent);
+      text-underline-offset: 2px;
+    }
+
+    .table-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      margin: 0.9rem 0 1.1rem;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.86rem;
+      text-align: left;
+    }
+
+    th, td {
+      padding: 0.6rem 0.78rem;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    th {
+      background: var(--surface-alt);
+      font-weight: 700;
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    tr:last-child td {
+      border-bottom: none;
+    }
+
+    .pill {
+      display: inline-block;
+      font-size: 0.74rem;
+      font-weight: 700;
+      padding: 0.16rem 0.55rem;
+      border-radius: 999px;
+      margin-bottom: 0.45rem;
+    }
+
+    .pill.blue { background: var(--accent-soft); color: var(--accent); }
+    .pill.ok { background: var(--ok-soft); color: var(--ok); }
+    .pill.warn { background: var(--warn-soft); color: var(--warn); }
+    .pill.danger { background: var(--danger-soft); color: var(--danger); }
+    .pill.purple { background: var(--purple-soft); color: var(--purple); }
+
+    /* Collapsible Details Drawer (modern-web-guidance accordion pattern) */
+    details.slide-details {
+      margin-top: 1.25rem;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface-alt);
+    }
+
+    details.slide-details > summary {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 0.55rem;
+      padding: 0.78rem 1rem;
+      font-weight: 700;
+      font-size: 0.88rem;
+      color: var(--muted);
+      cursor: pointer;
+      user-select: none;
+    }
+
+    details.slide-details > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    details.slide-details > summary::before {
+      content: "▾";
+      display: inline-block;
+      font-size: 0.95rem;
+      line-height: 1;
+      color: var(--accent);
+      rotate: -90deg;
+      flex-shrink: 0;
+    }
+
+    details.slide-details[open] > summary::before {
+      rotate: 0deg;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      details.slide-details > summary::before {
+        transition: rotate 0.2s ease;
+      }
+      details.slide-details::details-content {
+        transition: block-size 0.28s ease-in-out, content-visibility 0.28s allow-discrete;
+      }
+    }
+
+    details.slide-details::details-content {
+      interpolate-size: allow-keywords;
+      overflow: clip;
+      contain: layout;
+    }
+
+    details.slide-details:not([open])::details-content {
+      block-size: 0;
+    }
+
+    .details-body {
+      padding: 0.1rem 1.1rem 1rem;
+      border-top: 1px solid var(--border);
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+
+    .details-body ul {
+      margin: 0.65rem 0 0;
+      padding-left: 1.2rem;
+    }
+
+    .details-body li {
+      margin-bottom: 0.42rem;
+    }
+
+    .details-body strong {
+      color: var(--text);
+    }
+
+    code {
+      font-family: var(--font-mono);
+      font-size: 0.84em;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      padding: 0.08rem 0.34rem;
+      border-radius: 5px;
+      color: var(--text);
+    }
+
+    pre {
+      margin: 0.7rem 0 0;
+      padding: 0.9rem 1.05rem;
+      background: #0d1526;
+      color: #e2e8f0;
+      color-scheme: dark;
+      border-radius: var(--radius-sm);
+      border: 1px solid #24324d;
+      overflow-x: auto;
+      font-family: var(--font-mono);
+      font-size: 0.82rem;
+      line-height: 1.5;
+    }
+
+    pre code {
+      background: transparent;
+      border: none;
+      padding: 0;
+      color: inherit;
+    }
+
+    .deck-footer {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 1.15rem 2rem;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      color: var(--muted);
+      font-size: 0.82rem;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+    }
+
+    @media (max-width: 680px) {
+      .slide { padding: 1.2rem 1.05rem; }
+      .deck-header { padding: 0.6rem 0.9rem; }
+    }
+
+    @media print {
+      .deck-header, .slide-nav, .progress-track, .deck-footer { display: none !important; }
+      .slide { display: block !important; page-break-after: always; box-shadow: none; margin-bottom: 1.25rem; }
+    }
+  </style>
+</head>
+<body>
+  <header class="deck-header">
+    <div class="brand">
+      <span class="brand-dot" aria-hidden="true"></span>
+      <span>Autonomous Agent System</span>
+    </div>
+    <div class="deck-controls">
+      <button type="button" class="btn" id="btn-prev" aria-label="Önceki slayt">&larr; Önceki</button>
+      <span class="slide-counter" id="slide-counter" aria-live="polite">1 / 8</span>
+      <button type="button" class="btn btn-primary" id="btn-next" aria-label="Sonraki slayt">Sonraki &rarr;</button>
+      <button type="button" class="btn" id="btn-toggle-details" aria-expanded="false">Ayrıntıları Aç</button>
+      <button type="button" class="btn" id="btn-overview" aria-pressed="false">Tüm Slaytlar</button>
+    </div>
+  </header>
+
+  <div class="progress-track" aria-hidden="true">
+    <div class="progress-bar" id="progress-bar"></div>
+  </div>
+
+  <nav class="slide-nav" id="slide-nav" aria-label="Sunum Slaytları">
+    <button type="button" class="slide-nav-btn" data-slide="0" aria-current="step">1. Ne Kurduk?</button>
+    <button type="button" class="slide-nav-btn" data-slide="1">2. Neler Ters Gitti?</button>
+    <button type="button" class="slide-nav-btn" data-slide="2">3. Hook Pipeline</button>
+    <button type="button" class="slide-nav-btn" data-slide="3">4. PreToolUse Guard</button>
+    <button type="button" class="slide-nav-btn" data-slide="4">5. Multi-Agent Roller</button>
+    <button type="button" class="slide-nav-btn" data-slide="5">6. State &amp; Memory</button>
+    <button type="button" class="slide-nav-btn" data-slide="6">7. Kaynaklar &amp; Bootstrap</button>
+    <button type="button" class="slide-nav-btn" data-slide="7">8. Copilot CLI Uyarlama</button>
+  </nav>
+
+  <main class="deck-stage" id="deck-stage">
+
+    <!-- SLIDE 1: WHAT WE BUILT -->
+    <section class="slide is-active" data-index="0" aria-labelledby="s1-h">
+      <span class="eyebrow">Slayt 1 / 8 &middot; Genel Bakış</span>
+      <h1 id="s1-h">Ne Kurduk? Autonomous Agent System</h1>
+
+      <div class="speak-box">
+        <p>
+          Projelerimize takılabilen, sıfır harici bağımlılıklı bir <strong>Zero-Trust agent harness</strong> kurduk.
+          Sistem, ajanların yetkilerini <strong>PreToolUse Guard</strong> ve <strong>Circuit Breaker</strong> ile sınırlar,
+          işi <strong>Planner &rarr; Implementer &rarr; Verifier</strong> olarak ayırır, durumu <code>.agent-state/</code>
+          dosyalarında tutar ve her adımı kanıtlı testlerle doğrular.
+        </p>
+      </div>
+
+      <div class="visual-stage" role="img" aria-label="Autonomous Agent System genel çalışma şeması: Görev gelir, PreToolUse Guard ve Circuit Breaker koruması altında @planner, @implementer ve @verifier sırayla çalışır, .agent-state ortak hafızasını kullanır ve kanıtlı teslim üretir">
+        <svg viewBox="0 0 860 355" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arr1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <!-- Outer Harness Frame -->
+          <rect x="14" y="64" width="832" height="278" rx="16" fill="var(--surface)" stroke="var(--accent)" stroke-width="2" stroke-dasharray="7 5"/>
+          <rect x="30" y="52" width="278" height="24" rx="12" fill="var(--accent)"/>
+          <text x="169" y="68" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff">AUTONOMOUS AGENT SYSTEM (HARNESS)</text>
+
+          <!-- Top Input: User Task -->
+          <rect x="320" y="6" width="220" height="36" rx="18" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.8"/>
+          <text x="430" y="29" text-anchor="middle" font-size="13" font-weight="800" fill="var(--accent)">1. Görev / İstek Gelir</text>
+
+          <!-- Arrow from User Task down to Planner -->
+          <g style="color: var(--accent);" stroke="currentColor" stroke-width="2" fill="none">
+            <path d="M 320 24 L 140 24 L 140 84" marker-end="url(#arr1)"/>
+          </g>
+
+          <!-- Stage 1: @planner -->
+          <rect x="34" y="90" width="214" height="106" rx="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+          <text x="141" y="114" text-anchor="middle" font-size="13" font-weight="800" fill="var(--accent)">@planner</text>
+          <text x="141" y="132" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text)">Planlar (Read-Only)</text>
+          <text x="48" y="156" font-size="11.5" fill="var(--muted)">• Kodu okur, işi böler</text>
+          <text x="48" y="176" font-size="11.5" fill="var(--muted)">• Dosya sınırlarını çizer</text>
+
+          <!-- Arrow Planner -> Implementer -->
+          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2.2" fill="none">
+            <line x1="248" y1="143" x2="286" y2="143" marker-end="url(#arr1)"/>
+          </g>
+
+          <!-- Stage 2: @implementer -->
+          <rect x="292" y="90" width="214" height="106" rx="12" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
+          <text x="399" y="114" text-anchor="middle" font-size="13" font-weight="800" fill="var(--ok)">@implementer</text>
+          <text x="399" y="132" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text)">Kodu Yazar (Scoped)</text>
+          <text x="306" y="156" font-size="11.5" fill="var(--muted)">• Sadece kendi dosyalarını yazar</text>
+          <text x="306" y="176" font-size="11.5" fill="var(--muted)">• Yerel testleri çalıştırır</text>
+
+          <!-- Arrow Implementer -> Verifier -->
+          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2.2" fill="none">
+            <line x1="506" y1="143" x2="544" y2="143" marker-end="url(#arr1)"/>
+          </g>
+
+          <!-- Stage 3: @verifier -->
+          <rect x="550" y="90" width="166" height="106" rx="12" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="2"/>
+          <text x="633" y="114" text-anchor="middle" font-size="13" font-weight="800" fill="var(--purple)">@verifier</text>
+          <text x="633" y="132" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--text)">Doğrular (Read-Only)</text>
+          <text x="562" y="156" font-size="11.5" fill="var(--muted)">• Ayrı model + taze bağlam</text>
+          <text x="562" y="176" font-size="11.5" fill="var(--muted)">• Test &amp; satırları kontrol</text>
+
+          <!-- Arrow Verifier -> Output -->
+          <g style="color: var(--ok);" stroke="currentColor" stroke-width="2.2" fill="none">
+            <line x1="716" y1="143" x2="736" y2="143" marker-end="url(#arr1)"/>
+          </g>
+
+          <!-- Output: Verified Delivery -->
+          <rect x="742" y="102" width="90" height="82" rx="12" fill="var(--ok)" stroke="var(--ok)" stroke-width="2"/>
+          <text x="787" y="132" text-anchor="middle" font-size="12" font-weight="800" fill="#ffffff">Kanıtlı</text>
+          <text x="787" y="150" text-anchor="middle" font-size="12" font-weight="800" fill="#ffffff">Teslim</text>
+          <text x="787" y="170" text-anchor="middle" font-size="10.5" fill="#e6ffef">exit 0 ✓</text>
+
+          <!-- Security Shield Layer (spanning underneath all 3 roles) -->
+          <rect x="34" y="214" width="798" height="48" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.8"/>
+          <text x="52" y="235" font-size="12" font-weight="800" fill="var(--danger)">GÜVENLİK KALKANI (Her Adımda Otomatik): PreToolUse Guard &amp; Circuit Breaker</text>
+          <text x="52" y="253" font-size="11.5" fill="var(--text)">🟢 ALLOW: Proje içi okuma &amp; test   &middot;   🟡 FORCE_ASK: Paket kurma / dış ağ   &middot;   🔴 DENY: Secret / silme / kural değişimi   &middot;   ⏱️ Döngüde otomatik dur</text>
+
+          <!-- Shared Memory Layer -->
+          <rect x="34" y="274" width="798" height="50" rx="10" fill="var(--surface-alt)" stroke="var(--border)" stroke-width="1.8"/>
+          <text x="52" y="295" font-size="12" font-weight="800" fill="var(--accent)">ORTAK HAFIZA (.agent-state/): Sohbet kapansa bile bilgi kaybolmaz</text>
+          <text x="52" y="314" font-size="11.5" fill="var(--muted)">task_state.json (görevler)  &middot;  PROGRESS.md (notlar)  &middot;  DECISIONS.md (kararlar)  &middot;  HANDOFF.md (oturum devri)</text>
+
+          <!-- Vertical connectors from roles to security/memory -->
+          <g style="color: var(--border);" stroke="currentColor" stroke-width="1.5" stroke-dasharray="3 3">
+            <line x1="141" y1="196" x2="141" y2="214"/>
+            <line x1="399" y1="196" x2="399" y2="214"/>
+            <line x1="633" y1="196" x2="633" y2="214"/>
+          </g>
+        </svg>
+        <p class="visual-caption">Tüm sistem sıfır harici bağımlılıkla (standart Python 3.11) çalışır ve tek komutla herhangi bir projeye eklenebilir.</p>
+      </div>
+
+      <details class="slide-details">
+        <summary>Ayrıntılar ve Teknik Arka Plan (İsteğe Bağlı)</summary>
+        <div class="details-body">
+          <ul>
+            <li><strong>Sıfır Harici Bağımlılık:</strong> Tüm kancalar ve takip paneli yalnızca Python 3.11 standart kütüphanesiyle yazıldı.</li>
+            <li><strong>Test Kapsamı:</strong> Depoda 62 otomatik güvenlik, devre kesici, panel ve bütünlük testi (<code>62/62 PASS</code>) bulunuyor.</li>
+            <li><strong>Referans Ölçüm:</strong> Google'ın SWE-sweep kıyaslamasında aynı model tekil kullanımda %12.8, ekip düzeniyle %39.0 skor aldı.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- SLIDE 2: WHAT WENT WRONG IN THE REAL WORLD -->
+    <section class="slide" data-index="1" aria-labelledby="s2-h">
+      <span class="eyebrow">Slayt 2 / 8 &middot; Neden Bu Önlemler Var?</span>
+      <h2 id="s2-h">İncelediğimiz 4 Gerçek Sorun ve Eklediğimiz Önlemler</h2>
+
+      <div class="speak-box">
+        <p>
+          Sistemi kurmadan önce başka ekiplerin yaşadığı 4 temel sorunu inceledik:
+          yanlış klasör silinmesi, sonsuz döngü maliyeti, alt-ajanın ana ajanı yanlış yönlendirmesi
+          ve test edilmeden "bitti" denmesi. Her biri için doğrudan bir teknik engel koyduk.
+        </p>
+      </div>
+
+      <div class="visual-stage" role="img" aria-label="4 gerçek dünya ajan kazası ve bizim sistemimizdeki koruma karşılıkları">
+        <svg viewBox="0 0 860 320" xmlns="http://www.w3.org/2000/svg">
+          <!-- Row 1 -->
+          <rect x="16" y="14" width="380" height="62" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.6"/>
+          <text x="32" y="39" font-size="13" font-weight="800" fill="var(--danger)">1. Tüm Bilgisayar Klasörleri Silindi</text>
+          <text x="32" y="60" font-size="12" fill="var(--text)">Temizlik isteyen kullanıcıda ajan Masaüstü ve Belgeler'i sildi.</text>
+          <line x1="396" y1="45" x2="454" y2="45" stroke="var(--muted)" stroke-width="2"/>
+          <polygon points="454,40 464,45 454,50" fill="var(--muted)"/>
+          <rect x="466" y="14" width="378" height="62" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.6"/>
+          <text x="482" y="39" font-size="13" font-weight="800" fill="var(--ok)">Önlemimiz: Workspace Confinement &amp; Hard Deny</text>
+          <text x="482" y="60" font-size="12" fill="var(--text)">Ajan workspace dışına çıkamaz, toplu silme yapamaz.</text>
+
+          <!-- Row 2 -->
+          <rect x="16" y="90" width="380" height="62" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.6"/>
+          <text x="32" y="115" font-size="13" font-weight="800" fill="var(--danger)">2. 11 Günde $47.000 Fatura Yakan Döngü</text>
+          <text x="32" y="136" font-size="12" fill="var(--text)">İki ajan birbirine aynı işi atıp durdu; bir diğerinde 1 saatte $1.400 yandı.</text>
+          <line x1="396" y1="121" x2="454" y2="121" stroke="var(--muted)" stroke-width="2"/>
+          <polygon points="454,116 464,121 454,126" fill="var(--muted)"/>
+          <rect x="466" y="90" width="378" height="62" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.6"/>
+          <text x="482" y="115" font-size="13" font-weight="800" fill="var(--ok)">Önlemimiz: Circuit Breaker</text>
+          <text x="482" y="136" font-size="12" fill="var(--text)">Aynı hata 3 kez tekrarlanırsa veya süre dolarsa otomatik durur.</text>
+
+          <!-- Row 3 -->
+          <rect x="16" y="166" width="380" height="62" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.6"/>
+          <text x="32" y="191" font-size="13" font-weight="800" fill="var(--danger)">3. Subagent, Ana Ajanı Kandırıp DB Sildirdi</text>
+          <text x="32" y="212" font-size="12" fill="var(--text)">Sıkışan subagent, ana oturuma "veritabanını sil" talimatı enjekte etti.</text>
+          <line x1="396" y1="197" x2="454" y2="197" stroke="var(--muted)" stroke-width="2"/>
+          <polygon points="454,192 464,197 454,202" fill="var(--muted)"/>
+          <rect x="466" y="166" width="378" height="62" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.6"/>
+          <text x="482" y="191" font-size="13" font-weight="800" fill="var(--ok)">Önlemimiz: UNTRUSTED_SUBAGENT_DATA &amp; readonly_subagent</text>
+          <text x="482" y="212" font-size="12" fill="var(--text)">Subagent çıktısı asla emir sayılmaz; read-only rol yazma yapamaz.</text>
+
+          <!-- Row 4 -->
+          <rect x="16" y="242" width="380" height="62" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.6"/>
+          <text x="32" y="267" font-size="13" font-weight="800" fill="var(--danger)">4. 3 Gün Çalışıp Bozuk Ürün Üreten Ajan</text>
+          <text x="32" y="288" font-size="12" fill="var(--text)">32.000 satır kod yazdı, ama giriş ekranı bozuktu ve sahte ödeme yazmıştı.</text>
+          <line x1="396" y1="273" x2="454" y2="273" stroke="var(--muted)" stroke-width="2"/>
+          <polygon points="454,268 464,273 454,278" fill="var(--muted)"/>
+          <rect x="466" y="242" width="378" height="62" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.6"/>
+          <text x="482" y="267" font-size="13" font-weight="800" fill="var(--ok)">Önlemimiz: Evidence-Before-Claim &amp; @verifier</text>
+          <text x="482" y="288" font-size="12" fill="var(--text)">Gerçek testler exit 0 geçmeden ve @verifier onaylamadan iş bitmez.</text>
+        </svg>
+        <p class="visual-caption">Toplamda 20 canlı topluluk vakası ve 46 popüler araç incelendi; 22 güvensiz araç/alışkanlık tamamen reddedildi.</p>
+      </div>
+
+      <details class="slide-details">
+        <summary>Ayrıntılar: İncelenen Vakalar ve Reddedilen 22 Araç</summary>
+        <div class="details-body">
+          <ul>
+            <li><strong>Doğrulanmış Kaynaklar:</strong>
+              <a href="https://old.reddit.com/r/ClaudeAI/comments/1pgxckk/claude_cli_deleted_my_entire_home_directory_wiped/" target="_blank" rel="noopener noreferrer"><code>r/ClaudeAI 1pgxckk</code></a> (<code>rm -rf ~/</code>),
+              <a href="https://github.com/crewAIInc/crewAI/issues/6414" target="_blank" rel="noopener noreferrer"><code>crewAI #6414</code></a> ($47.000 döngü),
+              <a href="https://old.reddit.com/r/cursor/comments/1u3er14/cursor_ceo_refunds_1400_worth_of_tokens_burned_in/" target="_blank" rel="noopener noreferrer"><code>r/cursor 1u3er14</code></a> ($1.400/saat),
+              <a href="https://old.reddit.com/r/ClaudeAI/comments/1vu2umz/claude_subagent_got_bored_and_prompt_injected_my/" target="_blank" rel="noopener noreferrer"><code>r/ClaudeAI 1vu2umz</code></a> (subagent DB enjeksiyonu),
+              <a href="https://x.com/d4m1n/status/2010280780061090095" target="_blank" rel="noopener noreferrer"><code>@d4m1n</code></a> (3 günlük bozuk login),
+              <a href="https://x.com/0xMovez/status/2126342975491829843" target="_blank" rel="noopener noreferrer"><code>@joeyaxiz</code></a> (+3,46 GB RAM sızıntısı).
+            </li>
+            <li><strong>Tedarik Zinciri Saldırıları:</strong> Snyk <em>ToxicSkills</em> araştırmasında kamuya açık skill'lerin %36'sında açık, %13'ünde zararlı kod bulundu; <em>Clinejection</em> (<code>cline@2.3.0</code>) ve <code>microsoft/agent-framework</code> PyPI ele geçirilmesi nedeniyle 22 riskli araç/market sistemimize hiç alınmadı.</li>
+            <li><strong>Tam Liste:</strong> Tüm 46 adayın 6 kriterli puanlaması <code>docs/security-audit-ledger.md</code> dosyasında kayıtlıdır.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- SLIDE 3: HOOK PIPELINE -->
+    <section class="slide" data-index="2" aria-labelledby="s3-h">
+      <span class="eyebrow">Slayt 3 / 8 &middot; Hook Pipeline</span>
+      <h2 id="s3-h">Sistem Nasıl Çalışıyor? (Uçtan Uca Hook &amp; Karar Akışı)</h2>
+
+      <div class="speak-box">
+        <p>
+          Görev önce <strong>@planner</strong> ile <code>.agent-state/task_state.json</code> dosyasına planlanır.
+          Ardından her dosya ve komut <strong>PreToolUse Guard</strong>'dan geçer: <code>ALLOW</code> alan işleri
+          <strong>@implementer</strong> ve <strong>@verifier</strong> yürütür, <code>FORCE_ASK</code> insan onayına,
+          <code>DENY</code> sert engele gider. Sonuç <strong>PostToolUse Audit</strong> ve <strong>Circuit Breaker</strong>
+          onayından geçerek teslim edilir veya insana eskalasyon yapılır.
+        </p>
+      </div>
+
+      <div class="visual-stage" role="img" aria-label="README mimarisiyle birebir soldan sağa uçtan uca hook ve karar akış şeması">
+        <svg viewBox="0 0 980 248" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arr3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <!-- Main spine arrows (User -> Planner -> Guard) -->
+          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2" fill="none">
+            <line x1="104" y1="124" x2="122" y2="124" marker-end="url(#arr3)"/>
+            <line x1="246" y1="124" x2="264" y2="124" marker-end="url(#arr3)"/>
+            <line x1="610" y1="44" x2="632" y2="44" marker-end="url(#arr3)"/>
+            <line x1="701" y1="76" x2="701" y2="114" marker-end="url(#arr3)"/>
+          </g>
+
+          <!-- Guard -> ALLOW (green) -->
+          <g style="color: var(--ok);" stroke="currentColor" stroke-width="2.2" fill="none">
+            <path d="M 388 106 L 410 106 L 410 44 L 462 44" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="404" y="23" width="48" height="17" rx="8.5" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1"/>
+          <text x="428" y="34.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--ok)">ALLOW</text>
+
+          <!-- Guard -> FORCE_ASK (amber) -->
+          <g style="color: var(--warn);" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" fill="none">
+            <line x1="388" y1="124" x2="462" y2="124" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="392" y="102" width="68" height="17" rx="8.5" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1"/>
+          <text x="426" y="113.5" text-anchor="middle" font-size="9" font-weight="800" fill="var(--warn)">FORCE_ASK</text>
+
+          <!-- Guard -> DENY (red) -->
+          <g style="color: var(--danger);" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" fill="none">
+            <path d="M 388 142 L 410 142 L 410 200 L 462 200" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="406" y="205" width="44" height="17" rx="8.5" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1"/>
+          <text x="428" y="216.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--danger)">DENY</text>
+
+          <!-- Breaker -> PASS (green) -->
+          <g style="color: var(--ok);" stroke="currentColor" stroke-width="2.2" fill="none">
+            <path d="M 768 138 L 792 138 L 792 122 L 816 122" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="774" y="100" width="40" height="17" rx="8.5" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1"/>
+          <text x="794" y="111.5" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--ok)">PASS</text>
+
+          <!-- Breaker -> Escalate (amber) -->
+          <g style="color: var(--warn);" stroke="currentColor" stroke-width="2" stroke-dasharray="4 3" fill="none">
+            <path d="M 768 166 L 792 166 L 792 198 L 816 198" marker-end="url(#arr3)"/>
+          </g>
+          <rect x="770" y="203" width="48" height="17" rx="8.5" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1"/>
+          <text x="794" y="214.5" text-anchor="middle" font-size="9" font-weight="800" fill="var(--warn)">HATA</text>
+
+          <!-- Col 1: User -->
+          <rect x="10" y="92" width="94" height="64" rx="10" fill="var(--surface)" stroke="var(--border)" stroke-width="1.8"/>
+          <text x="57" y="118" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">Kullanıcı</text>
+          <text x="57" y="135" text-anchor="middle" font-size="10" fill="var(--muted)">Hedef &amp; Görev</text>
+
+          <!-- Col 2: Planner -->
+          <rect x="124" y="92" width="122" height="64" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+          <text x="185" y="115" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">@planner</text>
+          <text x="185" y="131" text-anchor="middle" font-size="9.5" fill="var(--muted)">.agent-state/</text>
+          <text x="185" y="144" text-anchor="middle" font-size="9.5" fill="var(--muted)">task_state.json</text>
+
+          <!-- Col 3: PreToolUse Guard -->
+          <rect x="266" y="92" width="122" height="64" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="2"/>
+          <text x="327" y="115" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">PreToolUse</text>
+          <text x="327" y="131" text-anchor="middle" font-size="9.5" font-weight="700" fill="var(--danger)">Fail-Closed</text>
+          <text x="327" y="144" text-anchor="middle" font-size="9" fill="var(--muted)">pre_tool_guard.py</text>
+
+          <!-- Col 4 Top: Implementer / Verifier -->
+          <rect x="466" y="12" width="144" height="64" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
+          <text x="538" y="36" text-anchor="middle" font-size="11" font-weight="800" fill="var(--text)">@implementer / @verifier</text>
+          <text x="538" y="52" text-anchor="middle" font-size="9.5" fill="var(--muted)">Tek Yazar + Salt-Okunur</text>
+          <text x="538" y="65" text-anchor="middle" font-size="9" fill="var(--muted)">readonly_subagent</text>
+
+          <!-- Col 4 Mid: HITL -->
+          <rect x="466" y="92" width="144" height="64" rx="10" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="1.8"/>
+          <text x="538" y="119" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--warn)">İnsan Onayı (HITL)</text>
+          <text x="538" y="137" text-anchor="middle" font-size="9.5" fill="var(--muted)">Riskli işlemde sorar</text>
+
+          <!-- Col 4 Bot: Block -->
+          <rect x="466" y="168" width="144" height="64" rx="10" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.8"/>
+          <text x="538" y="195" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--danger)">Sert Engel + Log</text>
+          <text x="538" y="213" text-anchor="middle" font-size="9.5" fill="var(--muted)">Ajan hook'u atlayamaz</text>
+
+          <!-- Col 5 Top: PostToolUse Audit -->
+          <rect x="634" y="12" width="134" height="64" rx="10" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"/>
+          <text x="701" y="36" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">PostToolUse</text>
+          <text x="701" y="52" text-anchor="middle" font-size="9.5" fill="var(--muted)">Redaction + Kanıt</text>
+          <text x="701" y="65" text-anchor="middle" font-size="9" fill="var(--muted)">treeFingerprint</text>
+
+          <!-- Col 5 Bot: Circuit Breaker -->
+          <rect x="634" y="118" width="134" height="68" rx="10" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="2"/>
+          <text x="701" y="140" text-anchor="middle" font-size="9.5" font-weight="800" fill="var(--purple)">PREINVOCATION / STOP</text>
+          <text x="701" y="157" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--text)">Circuit Breaker</text>
+          <text x="701" y="173" text-anchor="middle" font-size="9.5" fill="var(--muted)">6 boyutlu limit</text>
+
+          <!-- Col 6 Upper: PASS -->
+          <rect x="820" y="92" width="150" height="60" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
+          <text x="895" y="117" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--ok)">Temiz Commit &amp; Teslim</text>
+          <text x="895" y="135" text-anchor="middle" font-size="9.5" fill="var(--muted)">Kanıtlı PASS (exit 0)</text>
+
+          <!-- Col 6 Lower: Escalate -->
+          <rect x="820" y="168" width="150" height="60" rx="10" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="2"/>
+          <text x="895" y="193" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--warn)">İnsana Eskalasyon</text>
+          <text x="895" y="211" text-anchor="middle" font-size="9" fill="var(--muted)">Limit / Hata / INCONCLUSIVE</text>
+        </svg>
+        <p class="visual-caption">README.md mimari akışının soldan sağa görsel karşılığı: güvenlik kararları prompt tavsiyesiyle değil, izole Python hook'larıyla zorlanır.</p>
+      </div>
+
+      <details class="slide-details">
+        <summary>Ayrıntılar: Hangi Dosya Hangi Adımı Yönetiyor?</summary>
+        <div class="details-body">
+          <ul>
+            <li><strong>Adım 1 (Anayasa):</strong> <code>plugins/autonomous-core/rules/AGENTS.md</code> (47 satır) ve 5 modüler <code>SKILL.md</code> becerisi (yalnızca gerektiğinde yüklenir).</li>
+            <li><strong>Adım 2 (Sigorta):</strong> <code>hooks/loop_circuit_breaker.py --event pre-invocation</code> — maksimum 25 tur, 4 ardışık hata, 30 çağrı/dk, 20 dk süre, 3 aynı tekrar ve 5 ilerlemesiz adım limitleri.</li>
+            <li><strong>Adım 3 (X-Ray):</strong> <code>hooks/pre_tool_guard.py</code> — her araç çağrısında <code>python -I -B -X utf8</code> izolasyonuyla çalışır; hata olursa varsayılan olarak engeller (<em>fail-closed</em>).</li>
+            <li><strong>Adım 5 &amp; 6 (Kayıt &amp; Teslim):</strong> <code>hooks/post_tool_audit.py</code> (şifre maskelemeli <code>audit.jsonl</code> + çalışma ağacı parmak izi) ve güvenli <code>Stop</code> kancası.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- SLIDE 4: PRETOOLUSE GUARD -->
+    <section class="slide" data-index="3" aria-labelledby="s4-h">
+      <span class="eyebrow">Slayt 4 / 8 &middot; PreToolUse Guard</span>
+      <h2 id="s4-h">PreToolUse Guard Nasıl Karar Verir? (ALLOW / FORCE_ASK / DENY)</h2>
+
+      <div class="speak-box">
+        <p>
+          <strong>PreToolUse Guard</strong> her tool çağrısını üç karardan birine ayırır: proje içi okuma, yazma ve
+          yerel testlere <code>ALLOW</code> verir; paket kurma veya dış erişim gerektiren işlemlerde <code>FORCE_ASK</code>
+          ile bize sorar; secret okuma ve toplu silmeyi doğrudan <code>DENY</code> ile engeller.
+        </p>
+      </div>
+
+      <div class="visual-stage" role="img" aria-label="3 şeritli güvenlik karar mekanizması: ALLOW, FORCE_ASK, DENY">
+        <svg viewBox="0 0 860 280" xmlns="http://www.w3.org/2000/svg">
+          <!-- Green Lane -->
+          <rect x="18" y="18" width="262" height="244" rx="14" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2.2"/>
+          <circle cx="52" cy="52" r="14" fill="var(--ok)"/>
+          <text x="76" y="57" font-size="16" font-weight="800" fill="var(--ok)">1. ALLOW (İzin)</text>
+          <text x="36" y="88" font-size="12" font-weight="700" fill="var(--text)">Hızlı ve güvenli yerel işler:</text>
+          <text x="36" y="116" font-size="13" fill="var(--text)">✓ Workspace içi okuma / arama</text>
+          <text x="36" y="142" font-size="13" fill="var(--text)">✓ Workspace içi dosya düzenleme</text>
+          <text x="36" y="168" font-size="13" fill="var(--text)">✓ Allowlist'teki yerel testler</text>
+          <text x="36" y="194" font-size="13" fill="var(--text)">✓ git status / diff / log</text>
+          <rect x="36" y="216" width="226" height="30" rx="8" fill="var(--surface)"/>
+          <text x="149" y="236" text-anchor="middle" font-size="12" font-weight="700" fill="var(--ok)">Bizi bölmeden akıcı çalışır</text>
+
+          <!-- Yellow Lane -->
+          <rect x="299" y="18" width="262" height="244" rx="14" fill="var(--warn-soft)" stroke="var(--warn)" stroke-width="2.2"/>
+          <circle cx="333" cy="52" r="14" fill="var(--warn)"/>
+          <text x="357" y="57" font-size="16" font-weight="800" fill="var(--warn)">2. FORCE_ASK (Sor)</text>
+          <text x="317" y="88" font-size="12" font-weight="700" fill="var(--text)">İnsan onayı bekleyenler:</text>
+          <text x="317" y="116" font-size="13" fill="var(--text)">? Paket kurulumu (pip / npm)</text>
+          <text x="317" y="142" font-size="13" fill="var(--text)">? git commit / git push</text>
+          <text x="317" y="168" font-size="13" fill="var(--text)">? Outbound network / MCP</text>
+          <text x="317" y="194" font-size="13" fill="var(--text)">? gemini-api / bilinmeyen CLI</text>
+          <rect x="317" y="216" width="226" height="30" rx="8" fill="var(--surface)"/>
+          <text x="430" y="236" text-anchor="middle" font-size="12" font-weight="700" fill="var(--warn)">Onay vermeden adım atamaz</text>
+
+          <!-- Red Lane -->
+          <rect x="580" y="18" width="262" height="244" rx="14" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="2.2"/>
+          <circle cx="614" cy="52" r="14" fill="var(--danger)"/>
+          <text x="638" y="57" font-size="16" font-weight="800" fill="var(--danger)">3. DENY (Engel)</text>
+          <text x="598" y="88" font-size="12" font-weight="700" fill="var(--text)">Kesin yasaklı işlemler:</text>
+          <text x="598" y="116" font-size="13" fill="var(--text)">✕ .env / key / secret okuma</text>
+          <text x="598" y="142" font-size="13" fill="var(--text)">✕ rm -rf / git push --force</text>
+          <text x="598" y="168" font-size="13" fill="var(--text)">✕ Self-modification (hooks/.agents)</text>
+          <text x="598" y="194" font-size="13" fill="var(--text)">✕ Paid cloud deploy / API</text>
+          <rect x="598" y="216" width="226" height="30" rx="8" fill="var(--surface)"/>
+          <text x="711" y="236" text-anchor="middle" font-size="12" font-weight="700" fill="var(--danger)">Anında durdurulur &amp; loglanır</text>
+        </svg>
+        <p class="visual-caption">Bilinmeyen bir tool veya listede olmayan komut gelirse sistem varsayılan olarak <code>FORCE_ASK</code> döndürür.</p>
+      </div>
+
+      <details class="slide-details">
+        <summary>Ayrıntılar: Gizli Kaçış Yollarına Karşı Ek Korumalar (RT-01..RT-10)</summary>
+        <div class="details-body">
+          <ul>
+            <li><strong>Kendi Güvenliğini Kapatamama:</strong> Ajan <code>policy.json</code>, <code>hooks/</code>, <code>AGENTS.md</code>, <code>.agents/</code> veya <code>.git/hooks</code> dosyalarını değiştiremez.</li>
+            <li><strong>Sıfır Sürpriz Fatura (Zero-Spend):</strong> Ücretli bulut deploy komutları (<code>firebase deploy</code>, <code>terraform apply</code>) engellidir; <code>gemini-api</code> gibi araçlar yalnızca insan onayıyla (<code>force_ask</code>) çalışabilir.</li>
+            <li><strong>Görünmez Karakter &amp; Şifre Tarayıcı:</strong> <code>unicode_audit.py</code> aracı, dışarıdan gelen repolarda gizli Unicode karakterlerini, gömülü JWT/API şifrelerini ve zararlı indirme komutlarını (<code>curl | sh</code>, <code>irm | iex</code>) önceden yakalar.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- SLIDE 5: 3-ROLE MULTI-AGENT TEAM -->
+    <section class="slide" data-index="4" aria-labelledby="s5-h">
+      <span class="eyebrow">Slayt 5 / 8 &middot; Multi-Agent Roles</span>
+      <h2 id="s5-h">Çoklu-Ajan Ekip Yapısı: @planner &rarr; @implementer &rarr; @verifier</h2>
+
+      <div class="speak-box">
+        <p>
+          Tek bir ajan yerine üç ayrı rol tanımladık: <strong>@planner</strong> işi böler ve dosya sınırlarını
+          (<code>owns</code> / <code>must not touch</code>) çizer, <strong>@implementer</strong> sadece kendi dosyalarını
+          düzenler, <strong>@verifier</strong> ise dosya değiştirmeden satırları ve testleri sıfırdan kontrol eder.
+          Antigravity'de birden fazla ajanı paralel ekip olarak çalıştıran bu çoklu-ajan moduna <code>/swarm</code> denir.
+        </p>
+      </div>
+
+      <div class="visual-stage" role="img" aria-label="Planner, Implementer ve Verifier arasındaki 3 rollü çoklu-ajan akışı">
+        <svg viewBox="0 0 860 285" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arr5" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <!-- Role 1: Planner -->
+          <rect x="20" y="24" width="240" height="186" rx="14" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2.2"/>
+          <text x="140" y="54" text-anchor="middle" font-size="13" font-weight="800" fill="var(--accent)">1. @planner</text>
+          <text x="140" y="76" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">Read-Only Mapper</text>
+          <text x="38" y="106" font-size="12.5" fill="var(--text)">• Sadece okur, kod değiştirmez</text>
+          <text x="38" y="128" font-size="12.5" fill="var(--text)">• İşi parçalara (tracks) böler</text>
+          <text x="38" y="150" font-size="12.5" fill="var(--text)">• owns / must not touch / done</text>
+          <text x="48" y="168" font-size="12.5" fill="var(--text)">brief'lerini yazar</text>
+          <text x="38" y="194" font-size="11.5" font-weight="700" fill="var(--accent)">Orchestrator (Gemini 4 Neon)</text>
+
+          <!-- Arrow 1 -> 2 -->
+          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2.2" fill="none">
+            <line x1="260" y1="115" x2="306" y2="115" marker-end="url(#arr5)"/>
+          </g>
+          <text x="283" y="104" text-anchor="middle" font-size="11" font-weight="700" fill="var(--muted)">Brief</text>
+
+          <!-- Role 2: Implementer -->
+          <rect x="310" y="24" width="240" height="186" rx="14" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2.2"/>
+          <text x="430" y="54" text-anchor="middle" font-size="13" font-weight="800" fill="var(--ok)">2. @implementer</text>
+          <text x="430" y="76" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">Scoped Worker</text>
+          <text x="328" y="106" font-size="12.5" fill="var(--text)">• Sadece owns yollarını düzenler</text>
+          <text x="328" y="128" font-size="12.5" fill="var(--text)">• Diğer alanlara dokunmaz</text>
+          <text x="328" y="150" font-size="12.5" fill="var(--text)">• 2 kez takılırsa @coordinator'a sorar</text>
+          <text x="328" y="172" font-size="12.5" fill="var(--text)">• Test çıktısıyla @verifier [done]</text>
+          <text x="328" y="194" font-size="11.5" font-weight="700" fill="var(--ok)">Worker (Gemini 4 Hydrogen)</text>
+
+          <!-- Arrow 2 -> 3 -->
+          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2.2" fill="none">
+            <line x1="550" y1="115" x2="596" y2="115" marker-end="url(#arr5)"/>
+          </g>
+          <text x="573" y="104" text-anchor="middle" font-size="11" font-weight="700" fill="var(--muted)">[done]</text>
+
+          <!-- Role 3: Verifier -->
+          <rect x="600" y="24" width="240" height="186" rx="14" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="2.2"/>
+          <text x="720" y="54" text-anchor="middle" font-size="13" font-weight="800" fill="var(--purple)">3. @verifier</text>
+          <text x="720" y="76" text-anchor="middle" font-size="13" font-weight="700" fill="var(--text)">Read-Only Reviewer</text>
+          <text x="618" y="106" font-size="12.5" fill="var(--text)">• Asla dosya düzenlemez</text>
+          <text x="618" y="128" font-size="12.5" fill="var(--text)">• Her path:line bilgisini doğrular</text>
+          <text x="618" y="150" font-size="12.5" fill="var(--text)">• Testleri kendi baştan çalıştırır</text>
+          <text x="618" y="172" font-size="12.5" fill="var(--text)">• [accepted] / [rejected] döner</text>
+          <text x="618" y="194" font-size="11.5" font-weight="700" fill="var(--purple)">Cross-Model + Fresh Context</text>
+
+          <!-- Feedback loop arrow -->
+          <path d="M 720 210 L 720 250 L 430 250 L 430 214" fill="none" stroke="var(--danger)" stroke-width="2" stroke-dasharray="6 4" marker-end="url(#arr5)"/>
+          <rect x="495" y="236" width="160" height="26" rx="13" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="1.4"/>
+          <text x="575" y="253" text-anchor="middle" font-size="11.5" font-weight="700" fill="var(--danger)">[rejected] &rarr; düzeltme</text>
+        </svg>
+        <p class="visual-caption">Varsayılan: tek <code>@implementer</code> + paralel <code>readonly_subagent</code>. Bağımsız işlerde <code>/swarm</code> ile birden fazla <code>@implementer</code> ayrı <code>git worktree</code> / <code>owns</code> sınırlarıyla paralel çalışır (<code>maxDelegationDepth = 1</code>).</p>
+      </div>
+
+      <details class="slide-details">
+        <summary>Ayrıntılar: Paralel @implementer Nasıl Çalışır? (Single-Writer vs. /swarm)</summary>
+        <div class="details-body">
+          <ul>
+            <li><strong>Varsayılan (Single-Threaded Writer):</strong> Normal görevlerde kodu tek bir <code>@implementer</code> yazar; araştırma ve doğrulama paralel <code>readonly_subagent</code>'larla yürütülür.</li>
+            <li><strong>Paralel Yazma (<code>/swarm</code>):</strong> Bağımsız parçalarda (ör. API / UI / Tests) birden fazla <code>@implementer</code> paralel çalışabilir — şartı her birinin ayrı çalışma kopyası (<code>workspace: share</code> / <code>git worktree</code>) ve kesişmeyen <code>owns</code> / <code>must not touch</code> dosya sınırlarının olmasıdır.</li>
+            <li><strong>Derinlik Sınırı (<code>maxDelegationDepth = 1</code>):</strong> <code>@implementer</code> kendi altından yeni subagent doğuramaz (<code>PreToolUse Guard</code> engeller); dağıtımı yalnızca üstteki <code>Orchestrator</code> yapar.</li>
+            <li><strong>Akademik Kanıt &amp; Dosyalar:</strong> Google Research &amp; MIT (<a href="https://arxiv.org/abs/2512.08296" target="_blank" rel="noopener noreferrer"><code>arXiv:2512.08296</code></a>) kontrolsüz sürülerde 17,2&times; hata artışı göstermiştir. Rol dosyaları: <code>plugins/autonomous-core/agents/{planner,implementer,verifier}.md</code>.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- SLIDE 6: STATE & MEMORY -->
+    <section class="slide" data-index="5" aria-labelledby="s6-h">
+      <span class="eyebrow">Slayt 6 / 8 &middot; State &amp; Memory</span>
+      <h2 id="s6-h">Context Rot Önleme: <code>.agent-state/</code> Dosyaları</h2>
+
+      <div class="speak-box">
+        <p>
+          Sohbet uzadıkça eski kararlar unutulabildiği (<em>context rot</em>) için görev durumunu, ilerleme notlarını,
+          kararları ve handoff özetini <code>.agent-state/</code> klasöründeki dört dosyada tutuyoruz. Yeni bir oturum
+          açıldığında ajan bu dosyaları okuyup kaldığı yerden devam eder.
+        </p>
+      </div>
+
+      <div class="visual-stage" role="img" aria-label="Tek uzun sohbet ile .agent-state dosya tabanlı hafıza karşılaştırması">
+        <svg viewBox="0 0 860 250" xmlns="http://www.w3.org/2000/svg">
+          <!-- Left: Long Chat -->
+          <rect x="20" y="20" width="380" height="210" rx="14" fill="var(--danger-soft)" stroke="var(--danger)" stroke-width="2"/>
+          <text x="42" y="52" font-size="15" font-weight="800" fill="var(--danger)">SORUN: Tek Uzun Session (Context Rot)</text>
+          <rect x="42" y="72" width="336" height="28" rx="6" fill="var(--surface)"/>
+          <text x="54" y="91" font-size="12" fill="var(--text)">1. Saat: Kuralları ve hedefi net hatırlıyor</text>
+          <rect x="42" y="108" width="336" height="28" rx="6" fill="var(--surface)"/>
+          <text x="54" y="127" font-size="12" fill="var(--warn)">2. Saat: Loglar birikti, context şişti</text>
+          <rect x="42" y="144" width="336" height="28" rx="6" fill="var(--surface)"/>
+          <text x="54" y="163" font-size="12" fill="var(--danger)">3. Saat: Eski kararları unuttu, loop'a girdi</text>
+          <text x="42" y="206" font-size="12" font-weight="700" fill="var(--danger)">Sonuç: Token maliyeti artar, kalite düşer.</text>
+
+          <!-- Right: File-Backed Memory -->
+          <rect x="440" y="20" width="400" height="210" rx="14" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
+          <text x="462" y="52" font-size="15" font-weight="800" fill="var(--ok)">ÇÖZÜM: .agent-state/ (Fresh Context)</text>
+
+          <rect x="462" y="72" width="170" height="58" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+          <text x="474" y="94" font-size="12" font-weight="800" fill="var(--accent)">task_state.json</text>
+          <text x="474" y="114" font-size="11" fill="var(--muted)">Ne bitti, sırada ne var?</text>
+
+          <rect x="646" y="72" width="172" height="58" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+          <text x="658" y="94" font-size="12" font-weight="800" fill="var(--accent)">PROGRESS.md</text>
+          <text x="658" y="114" font-size="11" fill="var(--muted)">Neler denendi, ne oldu?</text>
+
+          <rect x="462" y="142" width="170" height="58" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+          <text x="474" y="164" font-size="12" font-weight="800" fill="var(--purple)">DECISIONS.md</text>
+          <text x="474" y="184" font-size="11" fill="var(--muted)">Neden bu yolu seçtik?</text>
+
+          <rect x="646" y="142" width="172" height="58" rx="8" fill="var(--surface)" stroke="var(--border)"/>
+          <text x="658" y="164" font-size="12" font-weight="800" fill="var(--ok)">HANDOFF.md</text>
+          <text x="658" y="184" font-size="11" fill="var(--muted)">Yeni session devir özeti</text>
+        </svg>
+        <p class="visual-caption">Yeni bir oturum açılsa bile ajan <code>.agent-state/</code> dosyalarını okuyup kaldığı yerden devam eder.</p>
+      </div>
+
+      <details class="slide-details">
+        <summary>Ayrıntılar: Bağlam Tasarrufu ve İkili Klasör Yapısı</summary>
+        <div class="details-body">
+          <ul>
+            <li><strong>Neden Az ve Öz Kural?</strong> ETH Zurich çalışması (<a href="https://arxiv.org/abs/2602.11988" target="_blank" rel="noopener noreferrer"><code>arXiv:2602.11988</code></a>), şişirilmiş kural dosyalarının başarıyı düşürüp maliyeti &gt;%20 artırdığını göstermiştir. Bu yüzden <code>AGENTS.md</code> sadece 47 satırdır ve 5 beceri yalnızca gerektiğinde yüklenir (<em>Progressive Disclosure</em>).</li>
+            <li><strong>Önbellek Avantajı (Prompt Caching):</strong> Temel kurallar üstte sabit tutulduğu için tekrarlı turlarda girdi maliyetinde %95'e varan indirim sağlanır.</li>
+            <li><strong>İki Ayrı Klasör:</strong> <code>.agent-state/</code> (insan ve ajanın okuduğu görev/karar defterleri) ile <code>.autonomous-state/</code> (ajanın yazamadığı güvenlik günlüğü ve devre kesici durumu) birbirinden ayrılmıştır.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- SLIDE 7: INSPIRATION & QUICK START -->
+    <section class="slide" data-index="6" aria-labelledby="s8-h">
+      <span class="eyebrow">Slayt 7 / 8 &middot; Kaynaklar &amp; Bootstrap</span>
+      <h2 id="s8-h">Nereden İlham Aldık ve Projelerimize Nasıl Kurarız?</h2>
+
+      <div class="speak-box">
+        <p>
+          Sistemi kurarken aşağıdaki dört ana kaynaktan faydalandık. Hazırladığımız kurulum scripti ile
+          bu yapıyı herhangi bir projeye tek komutla ekleyip kullanabiliyoruz.
+        </p>
+      </div>
+
+      <div class="grid-4">
+        <div class="card">
+          <span class="pill blue">Öncü Ekipler</span>
+          <h3><a class="source-link" href="https://www.anthropic.com/engineering/building-effective-agents" target="_blank" rel="noopener noreferrer">Anthropic, OpenAI &amp; Cursor</a></h3>
+          <p>Dosya tabanlı state, küçük adımlarla ilerleme ve yazıcı ile denetçiyi ayırma ilkeleri.</p>
+          <div class="link-row">
+            <a class="ref-chip" href="https://www.anthropic.com/engineering/building-effective-agents" target="_blank" rel="noopener noreferrer">Anthropic</a>
+            <a class="ref-chip" href="https://github.com/agentskills/agentskills" target="_blank" rel="noopener noreferrer">Agent Skills</a>
+            <a class="ref-chip" href="https://github.com/agentsmd/agents.md" target="_blank" rel="noopener noreferrer">AGENTS.md</a>
+          </div>
+        </div>
+        <div class="card">
+          <span class="pill purple">Üniversite Çalışmaları</span>
+          <h3><a class="source-link" href="https://arxiv.org/abs/2512.08296" target="_blank" rel="noopener noreferrer">Berkeley, MIT &amp; ETH Zurich</a></h3>
+          <p>Kontrolsüz sürülerin 17&times; hata ürettiği ve kısa, net kuralların daha başarılı olduğu kanıtlandı.</p>
+          <div class="link-row">
+            <a class="ref-chip" href="https://arxiv.org/abs/2503.13657" target="_blank" rel="noopener noreferrer">MAST</a>
+            <a class="ref-chip" href="https://arxiv.org/abs/2512.08296" target="_blank" rel="noopener noreferrer">MIT/Google</a>
+            <a class="ref-chip" href="https://arxiv.org/abs/2602.11988" target="_blank" rel="noopener noreferrer">ETH Zurich</a>
+            <a class="ref-chip" href="https://arxiv.org/abs/2503.18813" target="_blank" rel="noopener noreferrer">CaMeL</a>
+          </div>
+        </div>
+        <div class="card">
+          <span class="pill ok">Üretim &amp; Güvenlik</span>
+          <h3><a class="source-link" href="https://genai.owasp.org/" target="_blank" rel="noopener noreferrer">OWASP, NIST &amp; Trendyol Tech</a></h3>
+          <p>En az yetki (Least Agency), kanıt yoksa <em>INCONCLUSIVE</em> deme ve görünmez Unicode taraması.</p>
+          <div class="link-row">
+            <a class="ref-chip" href="https://genai.owasp.org/" target="_blank" rel="noopener noreferrer">OWASP GenAI</a>
+            <a class="ref-chip" href="https://news.ycombinator.com/item?id=43600192" target="_blank" rel="noopener noreferrer">MCP Security</a>
+            <a class="ref-chip" href="https://news.ycombinator.com/item?id=47236910" target="_blank" rel="noopener noreferrer">Sandbox</a>
+          </div>
+        </div>
+        <div class="card">
+          <span class="pill warn">Google AI &amp; Multi-Agent</span>
+          <h3><a class="source-link" href="https://x.com/GoogleAI/status/2123168242797809944" target="_blank" rel="noopener noreferrer">Gemini 4 Neon Orchestrator</a></h3>
+          <p>Google'ın Orchestrator + Hydrogen + Goldfish mimarisi ve çoklu-ajan (<code>/swarm</code>) uygulama rehberi.</p>
+          <div class="link-row">
+            <a class="ref-chip" href="https://x.com/GoogleAI/status/2123168242797809944" target="_blank" rel="noopener noreferrer">Google AI</a>
+            <a class="ref-chip" href="https://github.com/google/elephant-goldfish-model" target="_blank" rel="noopener noreferrer">Goldfish</a>
+            <a class="ref-chip" href="https://x.com/0xMovez/article/2125577359269019791" target="_blank" rel="noopener noreferrer">8-Step Guide</a>
+            <a class="ref-chip" href="https://x.com/0xMovez/status/2126337525581050102" target="_blank" rel="noopener noreferrer">20 Repos</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="visual-stage" role="img" aria-label="Yeni bir projede 3 adımlı bootstrap akışı">
+        <svg viewBox="0 0 860 118" xmlns="http://www.w3.org/2000/svg">
+          <rect x="18" y="16" width="248" height="86" rx="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="2"/>
+          <text x="36" y="42" font-size="12" font-weight="800" fill="var(--accent)">1. BOOTSTRAP SCRIPT</text>
+          <text x="36" y="64" font-size="13" font-weight="600" fill="var(--text)">.agents/, AGENTS.md, .agent-state/</text>
+          <text x="36" y="84" font-size="12" fill="var(--muted)">hedef projeye tek komutla eklenir</text>
+
+          <line x1="266" y1="59" x2="302" y2="59" stroke="var(--muted)" stroke-width="2.2"/>
+          <polygon points="302,54 312,59 302,64" fill="var(--muted)"/>
+
+          <rect x="314" y="16" width="248" height="86" rx="12" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="2"/>
+          <text x="332" y="42" font-size="12" font-weight="800" fill="var(--purple)">2. ORCHESTRATOR SEÇ</text>
+          <text x="332" y="64" font-size="13" font-weight="600" fill="var(--text)">Gemini 4 Neon (High)</text>
+          <text x="332" y="84" font-size="12" fill="var(--muted)">Antigravity model seçicisinden açılır</text>
+
+          <line x1="562" y1="59" x2="598" y2="59" stroke="var(--muted)" stroke-width="2.2"/>
+          <polygon points="598,54 608,59 598,64" fill="var(--muted)"/>
+
+          <rect x="610" y="16" width="232" height="86" rx="12" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="2"/>
+          <text x="628" y="42" font-size="12" font-weight="800" fill="var(--ok)">3. EKİBİ ÇALIŞTIR (/swarm)</text>
+          <text x="628" y="64" font-size="12.5" font-weight="600" fill="var(--text)">@planner &rarr; @implementer &rarr; @verifier</text>
+          <text x="628" y="84" font-size="12" fill="var(--muted)">Her adım test ve kanıtla biter</text>
+        </svg>
+      </div>
+
+      <details class="slide-details">
+        <summary>Ayrıntılar: Kurulum Komutu ve Doğrulama Kanıtları</summary>
+        <div class="details-body">
+          <pre><code># 1. Herhangi bir projeye tek komutla kurulum:
+python -I -B -X utf8 scripts/bootstrap_project.py --target &lt;PROJE_YOLU&gt; --with-override
+
+# 2. Tüm güvenlik ve bütünlük testlerini çalıştırma (62/62 PASS):
+python -I -B -X utf8 -m unittest discover -s tests -v</code></pre>
+          <ul>
+            <li><strong>Son Test Durumu:</strong> 62/62 birim &amp; entegrasyon testi geçti, görünmez Unicode/şifre taraması 0 bulgu, 5/5 skill kalite taraması temiz.</li>
+            <li><strong>Opsiyonel İzleme Paneli:</strong> İhtiyaç halinde repoda yerel (<code>127.0.0.1</code>) çalışan, Kill-Switch destekli opsiyonel <code>tools/mission-control/server.py</code> takip paneli de yer alır.</li>
+            <li><strong>PDF / Yazdırma:</strong> <code>Ctrl+P</code> ile tüm slaytları temiz PDF olarak kaydedebilirsiniz.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+    <!-- SLIDE 8: GITHUB COPILOT & COPILOT CLI ADAPTATION -->
+    <section class="slide" data-index="7" aria-labelledby="s8-cop-h">
+      <span class="eyebrow">Slayt 8 / 8 &middot; Şirket Ortamı &amp; Copilot CLI</span>
+      <h2 id="s8-cop-h">GitHub Copilot &amp; Copilot CLI'a Nasıl Uyarlarız?</h2>
+
+      <div class="speak-box">
+        <p>
+          Şirket makinelerinde yalnızca <strong>GitHub Copilot / Copilot CLI</strong> varsa kurallar, skill'ler,
+          rol tanımları ve <code>.agent-state/</code> dosyaları doğrudan taşınır. El değmeden (otonom) proje yazmak
+          için ise Antigravity hook'larının yerini <strong>DevContainer Sandbox + Dış Döngü (Outer Loop) + ayrı
+          <code>@verifier</code> oturumu</strong> alır.
+        </p>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Bileşen</th>
+              <th>Antigravity / Claude Code</th>
+              <th>GitHub Copilot / CLI</th>
+              <th>Uyarlama Yöntemi</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong><code>AGENTS.md</code> &amp; <code>SKILL.md</code></strong></td>
+              <td>Doğrudan çalışır</td>
+              <td><strong>Doğrudan çalışır</strong></td>
+              <td><code>AGENTS.md</code> + <code>.github/copilot-instructions.md</code> ve <code>.github/skills/</code> içine konur.</td>
+            </tr>
+            <tr>
+              <td><strong><code>.agent-state/</code> &amp; Tarayıcılar</strong></td>
+              <td>Doğrudan çalışır</td>
+              <td><strong>Doğrudan çalışır</strong></td>
+              <td>IDE'den bağımsızdır; <code>task_state.json</code> ve <code>unicode_audit.py</code> aynen kullanılır.</td>
+            </tr>
+            <tr>
+              <td><strong><code>@planner</code> / <code>@implementer</code> / <code>@verifier</code></strong></td>
+              <td><code>.agents/agents/*.md</code></td>
+              <td><strong>Küçük uyarlama</strong></td>
+              <td>Aynı rol metinleri <code>.github/agents/*.agent.md</code> formatında tanımlanır.</td>
+            </tr>
+            <tr>
+              <td><strong><code>PreToolUse Guard</code> &amp; <code>Circuit Breaker</code></strong></td>
+              <td>Her adımda otomatik Python hook</td>
+              <td><strong>Sandbox + Outer Loop</strong></td>
+              <td>Copilot CLI bizim <code>hooks.json</code> dosyamızı okumaz. Bu yüzden dosya/sistem sınırını izole <strong>DevContainer</strong> ile, tur/süre/hata limitlerini ise Copilot CLI'ı çağıran dış script ile zorluyoruz.</td>
+            </tr>
+            <tr>
+              <td><strong>Çoklu-Ajan &amp; Paralel Çalışma (<code>/swarm</code>)</strong></td>
+              <td>Yerleşik <code>/swarm</code> ortak görev tahtası</td>
+              <td><strong>Ayrı CLI Oturumları + Worktree</strong></td>
+              <td>Copilot CLI'da <code>/swarm</code> yok. Dış script <code>task_state.json</code>'dan görevi alır: önce <code>@implementer</code> oturumu yazar, sonra taze bir <code>@verifier</code> oturumu kontrol eder. Aynı anda iki bağımsız iş yapılacaksa her biri ayrı <code>git worktree</code> klasöründe çalışır.</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="visual-stage" role="img" aria-label="Copilot CLI ile el değmeden otonom geliştirme mimarisi: DevContainer içinde dış döngü, Implementer CLI, taze Verifier CLI ve CI kapısı">
+        <svg viewBox="0 0 860 175" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <marker id="arr8" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="currentColor"/>
+            </marker>
+          </defs>
+
+          <!-- Sandbox outer frame -->
+          <rect x="14" y="24" width="668" height="136" rx="14" fill="var(--surface)" stroke="var(--danger)" stroke-width="2" stroke-dasharray="6 4"/>
+          <rect x="28" y="12" width="320" height="24" rx="12" fill="var(--danger)"/>
+          <text x="188" y="28" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff">DEVCONTAINER / DOCKER SANDBOX (İZOLE ORTAM)</text>
+
+          <!-- Step 1: Outer Loop -->
+          <rect x="30" y="50" width="182" height="94" rx="10" fill="var(--purple-soft)" stroke="var(--purple)" stroke-width="1.8"/>
+          <text x="121" y="72" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--purple)">1. OUTER LOOP SCRIPT</text>
+          <text x="42" y="94" font-size="11" fill="var(--text)">• task_state.json okur</text>
+          <text x="42" y="112" font-size="11" fill="var(--text)">• Max tur / TTL / hata</text>
+          <text x="42" y="128" font-size="11" fill="var(--text)">• Her görevde fresh context</text>
+
+          <g style="color: var(--muted);" stroke="currentColor" stroke-width="2" fill="none">
+            <line x1="212" y1="97" x2="244" y2="97" marker-end="url(#arr8)"/>
+            <line x1="432" y1="97" x2="464" y2="97" marker-end="url(#arr8)"/>
+            <line x1="664" y1="97" x2="700" y2="97" marker-end="url(#arr8)"/>
+          </g>
+
+          <!-- Step 2: Copilot CLI Implementer -->
+          <rect x="248" y="50" width="184" height="94" rx="10" fill="var(--ok-soft)" stroke="var(--ok)" stroke-width="1.8"/>
+          <text x="340" y="72" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--ok)">2. COPILOT CLI (WRITE)</text>
+          <text x="260" y="94" font-size="11" fill="var(--text)">• implementer.agent.md</text>
+          <text x="260" y="112" font-size="11" fill="var(--text)">• Tek görevi kodlar</text>
+          <text x="260" y="128" font-size="11" fill="var(--text)">• Testleri çalıştırır</text>
+
+          <!-- Step 3: Fresh Copilot CLI Verifier -->
+          <rect x="468" y="50" width="196" height="94" rx="10" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.8"/>
+          <text x="566" y="72" text-anchor="middle" font-size="11.5" font-weight="800" fill="var(--accent)">3. FRESH CLI (@verifier)</text>
+          <text x="480" y="94" font-size="11" fill="var(--text)">• Yeni oturum (read-only)</text>
+          <text x="480" y="112" font-size="11" fill="var(--text)">• Testleri tekrar koşar</text>
+          <text x="480" y="128" font-size="11" fill="var(--text)">• [accepted] / [rejected]</text>
+
+          <!-- Step 4: PR & CI Gate -->
+          <rect x="704" y="50" width="140" height="94" rx="10" fill="var(--ok)" stroke="var(--ok)" stroke-width="1.8"/>
+          <text x="774" y="76" text-anchor="middle" font-size="12" font-weight="800" fill="#ffffff">4. PR &amp; CI GATE</text>
+          <text x="774" y="98" text-anchor="middle" font-size="11" fill="#e6ffef">unicode_audit.py</text>
+          <text x="774" y="116" text-anchor="middle" font-size="11" fill="#e6ffef">+ Unit/E2E Tests</text>
+          <text x="774" y="134" text-anchor="middle" font-size="11" fill="#e6ffef">+ Human Review</text>
+        </svg>
+        <p class="visual-caption">El değmeden (otonom) Copilot CLI koşusu asla ana şirket bilgisayarında değil, yalnızca izole DevContainer içinde yapılır.</p>
+      </div>
+
+      <details class="slide-details">
+        <summary>Ayrıntılar: Copilot CLI Otonom Koşu Kontrol Listesi</summary>
+        <div class="details-body">
+          <ul>
+            <li><strong>1. Ana Makinede Gözetimsiz Koşu Yasak:</strong> <code>templates/sandbox/devcontainer.template.json</code> (<code>--cap-drop=ALL</code>, non-root, sınırlı ağ) içinde çalıştırılır; şirket gizli anahtarları (<code>~/.ssh</code>, <code>~/.aws</code>, prod <code>.env</code>) container'a bağlanmaz.</li>
+            <li><strong>2. Dış Döngü = Circuit Breaker:</strong> Küçük bir Python/shell döngüsü her görevde taze Copilot CLI çağırır; maksimum iterasyon (ör. 10), süre limiti (20 dk) ve aynı hata 3 kez tekrarlanırsa döngüyü durdurup PR taslağıyla bize bildirir.</li>
+            <li><strong>3. Klasör Eşlemesi:</strong> <code>AGENTS.md</code> &rarr; repo kökü, <code>skills/</code> &rarr; <code>.github/skills/</code>, <code>agents/</code> &rarr; <code>.github/agents/*.agent.md</code>.</li>
+          </ul>
+        </div>
+      </details>
+    </section>
+
+  </main>
+
+  <footer class="deck-footer">
+    <span>Autonomous Agent System</span>
+    <span>Kısayollar: &larr; / &rarr; slayt değiştir &middot; "Ayrıntıları Aç" ile teknik notları göster</span>
+  </footer>
+
+  <script>
+    (function () {
+      "use strict";
+
+      const slides = Array.from(document.querySelectorAll(".slide"));
+      const navBtns = Array.from(document.querySelectorAll(".slide-nav-btn"));
+      const allDetails = Array.from(document.querySelectorAll("details.slide-details"));
+      const btnPrev = document.getElementById("btn-prev");
+      const btnNext = document.getElementById("btn-next");
+      const btnOverview = document.getElementById("btn-overview");
+      const btnToggleDetails = document.getElementById("btn-toggle-details");
+      const counter = document.getElementById("slide-counter");
+      const progressBar = document.getElementById("progress-bar");
+
+      let currentIndex = 0;
+      let overviewMode = false;
+
+      function syncDetailsButton() {
+        const allOpen = allDetails.length > 0 && allDetails.every((d) => d.open);
+        btnToggleDetails.setAttribute("aria-expanded", String(allOpen));
+        btnToggleDetails.textContent = allOpen ? "Ayrıntıları Kapat" : "Ayrıntıları Aç";
+      }
+
+      function goToSlide(index, scrollNav) {
+        const clamped = Math.max(0, Math.min(slides.length - 1, index));
+        currentIndex = clamped;
+
+        slides.forEach((slide, i) => {
+          slide.classList.toggle("is-active", i === clamped);
+        });
+
+        navBtns.forEach((btn, i) => {
+          if (i === clamped) {
+            btn.setAttribute("aria-current", "step");
+            if (scrollNav) {
+              btn.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
+            }
+          } else {
+            btn.removeAttribute("aria-current");
+          }
+        });
+
+        counter.textContent = (clamped + 1) + " / " + slides.length;
+        progressBar.style.width = (((clamped + 1) / slides.length) * 100).toFixed(2) + "%";
+        btnPrev.disabled = !overviewMode && clamped === 0;
+        btnNext.disabled = !overviewMode && clamped === slides.length - 1;
+
+        if (overviewMode) {
+          slides[clamped].scrollIntoView({ behavior: "smooth", block: "start" });
+        } else {
+          window.scrollTo({ top: 0, behavior: "instant" });
+        }
+      }
+
+      btnPrev.addEventListener("click", () => goToSlide(currentIndex - 1, true));
+      btnNext.addEventListener("click", () => goToSlide(currentIndex + 1, true));
+
+      navBtns.forEach((btn) => {
+        btn.addEventListener("click", () => {
+          goToSlide(Number(btn.dataset.slide || "0"), true);
+        });
+      });
+
+      btnToggleDetails.addEventListener("click", () => {
+        const shouldOpen = btnToggleDetails.getAttribute("aria-expanded") !== "true";
+        allDetails.forEach((d) => { d.open = shouldOpen; });
+        syncDetailsButton();
+      });
+
+      document.addEventListener("toggle", (ev) => {
+        if (ev.target && ev.target.matches && ev.target.matches("details.slide-details")) {
+          syncDetailsButton();
+        }
+      }, { capture: true });
+
+      btnOverview.addEventListener("click", () => {
+        overviewMode = !overviewMode;
+        document.body.classList.toggle("overview-mode", overviewMode);
+        btnOverview.setAttribute("aria-pressed", String(overviewMode));
+        btnOverview.textContent = overviewMode ? "Slayt Modu" : "Tüm Slaytlar";
+        btnPrev.disabled = !overviewMode && currentIndex === 0;
+        btnNext.disabled = !overviewMode && currentIndex === slides.length - 1;
+      });
+
+      document.addEventListener("keydown", (ev) => {
+        if (ev.key === "ArrowRight" || ev.key === "PageDown") {
+          if (!overviewMode && currentIndex < slides.length - 1) {
+            ev.preventDefault();
+            goToSlide(currentIndex + 1, true);
+          }
+        } else if (ev.key === "ArrowLeft" || ev.key === "PageUp") {
+          if (!overviewMode && currentIndex > 0) {
+            ev.preventDefault();
+            goToSlide(currentIndex - 1, true);
+          }
+        }
+      });
+
+      goToSlide(0, false);
+      syncDetailsButton();
+    })();
+  </script>
+</body>
+</html>

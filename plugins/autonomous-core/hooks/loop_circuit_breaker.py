@@ -109,18 +109,30 @@ def _evaluate_breaker_trips(
     if replays >= max_replays:
         return f"Duplicate idempotent replay threshold reached ({replays} >= {max_replays}) at unchanged Git HEAD (RT-10)."
 
+    max_no_prog = int(cb.get("maxNoProgressIterations", 0) or 0)
+    no_prog = int(state.get("noProgressIterations", 0))
+    if max_no_prog > 0 and no_prog >= max_no_prog:
+        return f"No-progress iteration limit reached ({no_prog} >= {max_no_prog}) with unchanged workspace tree."
+
     return None
 
 
 def has_fresh_verification_at_head(workspace: Path | None, state: dict[str, Any]) -> bool:
-    """Check whether audit state proves exit-0 verification at current Git HEAD (RT-09)."""
+    """Check whether audit state proves exit-0 verification at current Git HEAD and working tree (RT-09)."""
     if workspace is None:
         return False
     head = COMMON.get_git_head_sha(workspace)
+    current_fp = COMMON.get_git_tree_fingerprint(workspace)
     passes = state.get("verifiedPasses", [])
     if not isinstance(passes, list):
         return False
-    return any(isinstance(p, dict) and p.get("gitHeadSha") == head for p in passes)
+    for p in passes:
+        if not isinstance(p, dict) or p.get("gitHeadSha") != head:
+            continue
+        rec_fp = p.get("treeFingerprint")
+        if rec_fp is None or rec_fp == current_fp:
+            return True
+    return False
 
 
 def _select_agent_state(state: dict[str, Any], conv_id: str) -> dict[str, Any]:
@@ -250,12 +262,15 @@ def handle_stop(payload: dict[str, Any], policy: dict[str, Any]) -> dict[str, An
         return {"decision": "stop", "reason": f"Corrupt state ({corrupt_err}): failing safe by allowing stop."}
 
     now_ts = time.time()
-    trip_reason = _evaluate_breaker_trips(state, invocation_num=0, policy=policy, now_ts=now_ts)
+    conv_id = str(payload.get("conversationId") or payload.get("session_id") or "")
+    agent_state = _select_agent_state(state, conv_id)
+
+    trip_reason = _evaluate_breaker_trips(agent_state, invocation_num=0, policy=policy, now_ts=now_ts)
     if trip_reason:
         return {"decision": "stop", "reason": f"Circuit breaker tripped ({trip_reason}): allowing stop."}
 
     max_cont = int(policy["circuitBreaker"]["maxStopContinuations"])
-    cont_count = int(state.get("stopContinuations", 0))
+    cont_count = int(agent_state.get("stopContinuations", 0))
     if cont_count >= max_cont:
         return {"decision": "stop", "reason": f"Max Stop continuations reached ({cont_count}/{max_cont})."}
 
@@ -264,7 +279,23 @@ def handle_stop(payload: dict[str, Any], policy: dict[str, Any]) -> dict[str, An
         if workspace is not None and workspace.is_dir():
             try:
                 def _inc(cur: dict[str, Any]) -> dict[str, Any]:
-                    cur["stopContinuations"] = int(cur.get("stopContinuations", 0)) + 1
+                    if conv_id:
+                        agents = cur.get("agents")
+                        if not isinstance(agents, dict):
+                            agents = {}
+                            cur["agents"] = agents
+                        bucket = agents.get(conv_id)
+                        if not isinstance(bucket, dict):
+                            bucket = {"conversationId": conv_id, "stopContinuations": 0}
+                            agents[conv_id] = bucket
+                        bucket["stopContinuations"] = int(bucket.get("stopContinuations", 0)) + 1
+                        bucket["updatedAt"] = now_ts
+                        cur["stopContinuations"] = max(
+                            int(cur.get("stopContinuations", 0)),
+                            int(bucket["stopContinuations"]),
+                        )
+                    else:
+                        cur["stopContinuations"] = int(cur.get("stopContinuations", 0)) + 1
                     cur["updatedAt"] = now_ts
                     return cur
                 COMMON.locked_state_update(workspace, _inc)
@@ -290,9 +321,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         policy_path = Path(args.policy) if args.policy else None
-        policy = COMMON.load_policy(policy_path)
-        max_bytes = int(policy.get("maxStdinBytes", COMMON.DEFAULT_MAX_STDIN_BYTES))
+        base_policy = COMMON.load_policy(policy_path)
+        max_bytes = int(base_policy.get("maxStdinBytes", COMMON.DEFAULT_MAX_STDIN_BYTES))
         payload = COMMON.read_bounded_json_stdin(max_bytes=max_bytes)
+        ws = COMMON.get_primary_workspace(payload)
+        policy = COMMON.apply_project_policy_override(base_policy, ws)
 
         if args.event == "pre-invocation":
             result = handle_pre_invocation(payload, policy)

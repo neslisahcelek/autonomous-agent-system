@@ -28,7 +28,7 @@ Point Claude Code hooks directly to the isolated `autonomous-core` Python 3.11 s
         "hooks": [
           {
             "type": "command",
-            "command": "python -I -B -X utf8 C:/Users/Nesli/Documents/GitHub/autonomous-agent-system/plugins/autonomous-core/hooks/pre_tool_guard.py --format claude",
+            "command": "python -I -B -X utf8 <ABSOLUTE_PATH_TO_AUTONOMOUS_AGENT_SYSTEM>/plugins/autonomous-core/hooks/pre_tool_guard.py --format claude",
             "timeout": 10
           }
         ]
@@ -40,7 +40,7 @@ Point Claude Code hooks directly to the isolated `autonomous-core` Python 3.11 s
         "hooks": [
           {
             "type": "command",
-            "command": "python -I -B -X utf8 C:/Users/Nesli/Documents/GitHub/autonomous-agent-system/plugins/autonomous-core/hooks/post_tool_audit.py",
+            "command": "python -I -B -X utf8 <ABSOLUTE_PATH_TO_AUTONOMOUS_AGENT_SYSTEM>/plugins/autonomous-core/hooks/post_tool_audit.py",
             "timeout": 10
           }
         ]

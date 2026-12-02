@@ -48,3 +48,15 @@ Do NOT copy blindly—substitute pinned local paths, container digests, and scop
 - Using legacy unauthenticated `mcp-remote` bridges against untrusted endpoints (`CVE-2025-6514`).
 - Enabling `browser_run_code` in Playwright MCP or running browsers with personal logged-in cookies/profiles.
 - Passing broad personal classic PATs, `service_role` DB keys, or cloud admin IAM credentials via `env`.
+
+---
+
+## 3. Approved Opt-In Tooling Profiles (Zero-Spend & Leak-Safe)
+
+### A. `chrome-devtools-mcp` (UI / DOM / Performance Verification)
+- Keep `allowedMcpTools` empty by default; if a project explicitly enables Chrome DevTools MCP tools, allowlist only the read/audit tools needed (avoid unguarded persistent personal browser profiles).
+- **Mandatory Session Hygiene:** Always run against an isolated/disposable browser context and close pages/contexts cleanly at the end of each verification run to prevent multi-GB RAM leaks across overnight loops.
+
+### B. `gemini-api` CLI (Optional Media & Deep Research — Human-Approved Only)
+- `gemini-api ` is kept under `askCommandPrefixes` in `policy.json`: **every invocation triggers `force_ask` human approval**, preventing accidental paid API spend.
+- Always preview payloads with `--dry-run` first, store keys in the OS keychain (`gemini-api configure`) rather than `.env*` files, and capture returned file paths / interaction IDs instead of dumping raw blobs into context.

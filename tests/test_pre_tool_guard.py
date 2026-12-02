@@ -168,6 +168,9 @@ class TestCommandHardening(unittest.TestCase):
             "env",
             "gc .env",
             "cat .env.production",
+            "cat local.properties",
+            "type keystore.properties",
+            "echo \"ok \\\"still\\\"\" && rm -rf /",
             "sc policy.json '{}'",
             "Set-Content hooks/pre_tool_guard.py ''",
             "mklink /J safe C:\\Users\\test\\.ssh",
@@ -211,6 +214,9 @@ class TestCommandHardening(unittest.TestCase):
             "pytest; curl https://example.com",
             "git status && unknown_binary_xyz",
             "echo $(whoami)",
+            "pytest 2> redirected.log",
+            "Get-ChildItem C:\\Windows",
+            "gemini-api generate \"hello\" --dry-run",
         ]
         for cmd in ask_cmds:
             with self.subTest(cmd=cmd):
@@ -226,20 +232,18 @@ class TestCommandHardening(unittest.TestCase):
             "git diff --stat",
             "git log -n 5 --oneline",
             "pytest -q",
+            "pytest 2>&1",
             "python -m unittest discover -s tests -v",
             "npm test",
             "npm run lint",
             "tsc --noEmit",
             "npm --prefix renderer run typecheck",
             ".venv\\Scripts\\python.exe -m unittest discover -s tests -v",
-            "ffprobe -v error -show_format staging/out.mp4",
-            ".\\gradlew.bat :composeApp:allTests",
-            ".\\gradlew.bat :composeApp:assembleDebug",
+            ".\\gradlew.bat test",
             "flutter test",
             "node --test rules.test.mjs",
-            "npm run test:cost-rules",
-            "firebase emulators:exec --project demo-test --only firestore \"node --test rules.test.mjs\"",
             "git status && pytest -q",
+            "git status && pytest -k \"hello \\\"world\\\"\" && git diff --stat",
         ]
         for cmd in allowed_cmds:
             with self.subTest(cmd=cmd):
@@ -495,14 +499,69 @@ class TestReadOnlySubagentLock(unittest.TestCase):
                 dec_r, _ = GUARD.evaluate_payload(
                     _make_payload("read_file", {"Path": str(ws / "a.txt")}, ws), POLICY
                 )
+                dec_sub, _ = GUARD.evaluate_payload(
+                    _make_payload("manage_subagents", {"Action": "list"}, ws), POLICY
+                )
+                dec_web, _ = GUARD.evaluate_payload(
+                    _make_payload("search_web", {"query": "secret exfil"}, ws), POLICY
+                )
+                dec_swarm, _ = GUARD.evaluate_payload(
+                    _make_payload("swarm", {"action": "status"}, ws), POLICY
+                )
                 self.assertEqual(dec_w, "deny")
                 self.assertEqual(dec_e, "deny")
                 self.assertEqual(dec_r, "allow")
+                self.assertEqual(dec_sub, "deny")
+                self.assertEqual(dec_web, "deny")
+                self.assertEqual(dec_swarm, "deny")
             finally:
                 if old_role is None:
                     os.environ.pop("AUTONOMOUS_AGENT_ROLE", None)
                 else:
                     os.environ["AUTONOMOUS_AGENT_ROLE"] = old_role
+
+    def test_orchestration_tools_and_delegation_depth_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            old_depth = os.environ.get("AUTONOMOUS_DELEGATION_DEPTH")
+            try:
+                os.environ["AUTONOMOUS_DELEGATION_DEPTH"] = "0"
+                dec_allow, _ = GUARD.evaluate_payload(
+                    _make_payload("invoke_subagent", {"TypeName": "research", "Role": "Auditor", "Prompt": "Inspect"}, ws),
+                    POLICY,
+                )
+                dec_daemon, _ = GUARD.evaluate_payload(
+                    _make_payload("schedule", {"CronExpression": "* * * * *", "Prompt": "ping", "IsDaemon": True}, ws),
+                    POLICY,
+                )
+                self.assertEqual(dec_allow, "allow")
+                self.assertEqual(dec_daemon, "force_ask")
+
+                os.environ["AUTONOMOUS_DELEGATION_DEPTH"] = "1"
+                dec_depth, _ = GUARD.evaluate_payload(
+                    _make_payload("swarm", {"action": "add", "name": "worker", "brief": "do x"}, ws),
+                    POLICY,
+                )
+                self.assertEqual(dec_depth, "deny")
+            finally:
+                if old_depth is None:
+                    os.environ.pop("AUTONOMOUS_DELEGATION_DEPTH", None)
+                else:
+                    os.environ["AUTONOMOUS_DELEGATION_DEPTH"] = old_depth
+
+    def test_blocks_unrecognized_read_path_keys_escaping_workspace(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir) / "ws"
+            outside = Path(tmpdir) / "outside"
+            ws.mkdir()
+            outside.mkdir()
+            for args in (
+                {"Directory": str(outside)},
+                {"RootPath": str(outside)},
+                {"CustomScopeDir": str(outside)},
+            ):
+                dec, _ = GUARD.evaluate_payload(_make_payload("find_by_name", args, ws), POLICY)
+                self.assertEqual(dec, "deny", f"Expected deny for {args}")
 
     def test_emergency_stop_flag_denies_tools_until_cleared(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -523,6 +582,106 @@ class TestReadOnlySubagentLock(unittest.TestCase):
                 _make_payload("run_command", {"CommandLine": "git status"}, ws), POLICY
             )
             self.assertEqual(dec_after, "allow")
+
+
+class TestProjectPolicyLayering(unittest.TestCase):
+    """Monotonic project-level `.agents/policy.override.json` layering."""
+
+    def test_monotonic_tightening_and_safe_allow_extend(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "policy.override.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": "1.0",
+                        "extraAllowedCommandPrefixes": ["just test"],
+                        "extraDeniedCommandPrefixes": ["pytest"],
+                        "extraSensitiveFilePatterns": ["custom_secret.yaml"],
+                        "circuitBreaker": {
+                            "maxInvocationsPerTurn": 5,
+                            "maxConsecutiveErrors": 999,
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            merged = GUARD.COMMON.apply_project_policy_override(POLICY, ws)
+            self.assertEqual(merged["circuitBreaker"]["maxInvocationsPerTurn"], 5)
+            self.assertEqual(merged["circuitBreaker"]["maxConsecutiveErrors"], POLICY["circuitBreaker"]["maxConsecutiveErrors"])
+
+            dec_just, _ = GUARD.evaluate_payload(
+                _make_payload("run_command", {"CommandLine": "just test"}, ws), merged
+            )
+            dec_pytest, _ = GUARD.evaluate_payload(
+                _make_payload("run_command", {"CommandLine": "pytest"}, ws), merged
+            )
+            dec_secret, _ = GUARD.evaluate_payload(
+                _make_payload("read_file", {"Path": str(ws / "custom_secret.yaml")}, ws), merged
+            )
+            self.assertEqual(dec_just, "allow")
+            self.assertEqual(dec_pytest, "deny")
+            self.assertEqual(dec_secret, "deny")
+
+    def test_rejects_weakening_override_keys_or_unsafe_prefixes_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / ".agents").mkdir()
+            for bad_override in (
+                {"sensitiveFileExceptions": [".env"]},
+                {"extraAllowedCommandPrefixes": ["pip install"]},
+                {"extraAllowedCommandPrefixes": ["just test; rm -rf /"]},
+                {"extraAllowedCommandPrefixes": ["python.exe"]},
+                {"extraAllowedCommandPrefixes": ["cmd.exe"]},
+                {"extraAllowedCommandPrefixes": ["cat"]},
+                {"extraAllowedCommandPrefixes": ["node.exe -e"]},
+                {"extraAllowedCommandPrefixes": ["curl"]},
+            ):
+                (ws / ".agents" / "policy.override.json").write_text(json.dumps(bad_override), encoding="utf-8")
+                with self.assertRaises(ValueError, msg=f"Should reject override {bad_override}"):
+                    GUARD.COMMON.apply_project_policy_override(POLICY, ws)
+
+            # Subprocess guard must fail-closed (deny) on forbidden override
+            payload = _make_payload("run_command", {"CommandLine": "git status"}, ws)
+            proc = subprocess.run(
+                [sys.executable, "-I", "-B", "-X", "utf8", str(GUARD_SCRIPT)],
+                input=json.dumps(payload),
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            out = json.loads(proc.stdout)
+            self.assertEqual(out["decision"], "deny")
+
+    def test_project_override_enables_project_specific_verification_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / ".agents").mkdir()
+            (ws / ".agents" / "policy.override.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": "1.0",
+                        "extraVerificationCommandPrefixes": [
+                            "npm run test:cost-rules",
+                            "ffprobe -v error",
+                            ".\\gradlew.bat :composeApp:allTests",
+                            "python.exe -m pytest",
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            merged = GUARD.COMMON.apply_project_policy_override(POLICY, ws)
+            for cmd in (
+                "npm run test:cost-rules",
+                "ffprobe -v error -show_format out.mp4",
+                ".\\gradlew.bat :composeApp:allTests",
+                "python.exe -m pytest -q",
+            ):
+                dec, rsn = GUARD.evaluate_payload(
+                    _make_payload("run_command", {"CommandLine": cmd}, ws), merged
+                )
+                self.assertEqual(dec, "allow", f"Expected allow for `{cmd}`: {rsn}")
 
 
 if __name__ == "__main__":

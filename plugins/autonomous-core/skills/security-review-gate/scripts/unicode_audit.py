@@ -75,7 +75,22 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("SK_API_KEY", re.compile(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
     ("GOOGLE_API_KEY", re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b")),
     ("SLACK_TOKEN", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{10,}\b")),
+    ("JWT_TOKEN", re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b")),
 )
+
+DROPPER_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("PIPE_TO_SHELL_CURL", re.compile(r"(?i)\bcurl\b[^\n|]*\|\s*(?:ba|z|da)?sh\b")),
+    ("PIPE_TO_SHELL_WGET", re.compile(r"(?i)\bwget\b[^\n|]*\|\s*(?:ba|z|da)?sh\b")),
+    ("PIPE_TO_IEX", re.compile(r"(?i)\b(?:irm|iwr|invoke-restmethod|invoke-webrequest)\b[^\n|]*\|\s*(?:iex|invoke-expression)\b")),
+    (
+        "POWERSHELL_ENCODED",
+        re.compile(r"(?i)\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s-(?:e|ec|enc|encodedcommand)\s+[A-Za-z0-9+/=]{12,}"),
+    ),
+    ("UNPINNED_NPX_Y", re.compile(r"(?i)\bnpx\s+(?:-y|--yes)\s+[A-Za-z0-9@._/-]+")),
+)
+
+DROPPER_EXECUTABLE_SUFFIXES = frozenset({".sh", ".bash", ".ps1", ".psm1", ".bat", ".cmd"})
+DROPPER_EXECUTABLE_NAMES = frozenset({"hooks.json", "tasks.json", "package.json", "mcp_config.json", ".mcp.json"})
 
 UNTRUSTED_AUTOEXEC_RELPATHS = frozenset(
     {
@@ -84,6 +99,9 @@ UNTRUSTED_AUTOEXEC_RELPATHS = frozenset(
         ".claude/settings.json",
         ".vscode/settings.json",
         ".vscode/tasks.json",
+        ".agents/hooks.json",
+        ".agents/policy.override.json",
+        ".agents/mcp_config.json",
     }
 )
 
@@ -106,7 +124,7 @@ def scan_unicode(text: str) -> list[tuple[int, int, str]]:
     return hits
 
 
-def scan_file(path: Path, root: Path, strict_configs: bool) -> list[str]:
+def scan_file(path: Path, root: Path, strict_configs: bool, check_droppers: bool = False) -> list[str]:
     findings: list[str] = []
     rel = path.relative_to(root).as_posix() if path != root else path.name
 
@@ -132,37 +150,58 @@ def scan_file(path: Path, root: Path, strict_configs: bool) -> list[str]:
             line_no = text.count("\n", 0, match.start()) + 1
             findings.append(f"[HARDCODED_SECRET] {rel}:{line_no}: matched {label}")
 
+    should_scan_droppers = (
+        check_droppers
+        or strict_configs
+        or path.suffix.lower() in DROPPER_EXECUTABLE_SUFFIXES
+        or path.name.lower() in DROPPER_EXECUTABLE_NAMES
+    )
+    if should_scan_droppers:
+        for label, pattern in DROPPER_PATTERNS:
+            for match in pattern.finditer(text):
+                line_no = text.count("\n", 0, match.start()) + 1
+                findings.append(f"[DROPPER_RCE] {rel}:{line_no}: matched {label}")
+
     return findings
 
 
-def scan_target(target: Path, strict_configs: bool = False) -> list[str]:
+def scan_target(target: Path, strict_configs: bool = False, check_droppers: bool = False) -> list[str]:
     if not target.exists():
         raise FileNotFoundError(f"Target does not exist: {target}")
     all_findings: list[str] = []
     if target.is_file():
-        return scan_file(target, target.parent, strict_configs)
+        return scan_file(target, target.parent, strict_configs, check_droppers=check_droppers)
 
     for dirpath, dirnames, filenames in os.walk(target):
         dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         for fname in sorted(filenames):
             fpath = Path(dirpath) / fname
             if fpath.suffix.lower() in TEXT_EXTENSIONS or fname in (".cursorrules", "Dockerfile", "Makefile"):
-                all_findings.extend(scan_file(fpath, target, strict_configs))
+                all_findings.extend(scan_file(fpath, target, strict_configs, check_droppers=check_droppers))
     return all_findings
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Zero-Trust Unicode & secret static auditor")
+    parser = argparse.ArgumentParser(description="Zero-Trust Unicode, secret & dropper static auditor")
     parser.add_argument("target", help="File or directory path to audit")
     parser.add_argument(
         "--strict-configs",
         action="store_true",
-        help="Flag IDE/MCP auto-exec config files (recommended when auditing untrusted cloned repos)",
+        help="Flag IDE/MCP/agent auto-exec config files and scan all text files for droppers (recommended on untrusted cloned repos)",
+    )
+    parser.add_argument(
+        "--check-droppers",
+        action="store_true",
+        help="Scan all text files for pipe-to-shell, encoded PowerShell, and unpinned npx -y patterns",
     )
     args = parser.parse_args(argv)
 
     try:
-        findings = scan_target(Path(args.target).resolve(), strict_configs=args.strict_configs)
+        findings = scan_target(
+            Path(args.target).resolve(),
+            strict_configs=args.strict_configs,
+            check_droppers=args.check_droppers,
+        )
     except Exception as exc:
         sys.stderr.write(f"Audit error: {exc}\n")
         return 2

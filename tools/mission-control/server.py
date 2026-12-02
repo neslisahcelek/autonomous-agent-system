@@ -14,6 +14,7 @@ Features:
 from __future__ import annotations
 
 import argparse
+import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
@@ -21,12 +22,11 @@ import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
 import threading
 import time
 from typing import Any
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -34,20 +34,16 @@ STATIC_DIR = SCRIPT_DIR / "static"
 REPO_ROOT = SCRIPT_DIR.parent.parent
 COMMON_PATH = REPO_ROOT / "plugins" / "autonomous-core" / "hooks" / "common.py"
 POLICY_PATH = REPO_ROOT / "plugins" / "autonomous-core" / "hooks" / "policy.json"
+STUDIO_ADDON_PATH = SCRIPT_DIR / "studio_addon.py"
 
 MAX_TEXT_READ_BYTES = 128 * 1024
 MAX_AUDIT_TAIL_LINES = 120
 MAX_CONTROL_BODY_BYTES = 4096
 ACTIVE_AGENT_WINDOW_SEC = 90.0
+RECENT_RUNTIME_WINDOW_SEC = 12 * 3600.0
+MAX_TRANSCRIPT_TAIL_BYTES = 256 * 1024
+MAX_TASK_LOG_TAIL_BYTES = 8 * 1024
 MEDIA_STREAM_CHUNK_BYTES = 64 * 1024
-
-STAGING_MEDIA_TYPES: dict[str, str] = {
-    ".mp4": "video/mp4",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".png": "image/png",
-    ".webp": "image/webp",
-}
 
 ALLOWED_HOST_PATTERN = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::\d{1,5})?$"
@@ -63,7 +59,32 @@ def _load_common() -> Any:
     return mod
 
 
+def _load_studio_addon(common_mod: Any) -> Any:
+    spec = importlib.util.spec_from_file_location("_autonomous_core_studio_addon", str(STUDIO_ADDON_PATH))
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load studio add-on module: {STUDIO_ADDON_PATH}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.bind_common(common_mod)
+    return mod
+
+
 COMMON = _load_common()
+STUDIO = _load_studio_addon(COMMON)
+STUDIO_JOB_LOG_MAX_LINES = STUDIO.STUDIO_JOB_LOG_MAX_LINES
+STAGING_MEDIA_TYPES = STUDIO.STAGING_MEDIA_TYPES
+STUDIO_ALLOWED_UPLOAD_CONTENT_TYPES = STUDIO.STUDIO_ALLOWED_UPLOAD_CONTENT_TYPES
+ALLOWED_PUBLISH_PLATFORMS = STUDIO.ALLOWED_PUBLISH_PLATFORMS
+MAX_VOICE_UPLOAD_BYTES = STUDIO.MAX_VOICE_UPLOAD_BYTES
+_run_studio_job_thread = STUDIO.run_studio_job_thread
+resolve_staging_media_path = STUDIO.resolve_staging_media_path
+write_staging_approval_ticket = STUDIO.write_staging_approval_ticket
+save_studio_voice_sample = STUDIO.save_studio_voice_sample
+save_studio_hf_token = STUDIO.save_studio_hf_token
+start_studio_generate_job = STUDIO.start_studio_generate_job
+
+_RUNTIME_CACHE_LOCK = threading.Lock()
+_RUNTIME_SESSION_CACHE: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
 
 
 def normalize_allowed_hosts(raw_hosts: list[str] | None) -> frozenset[str]:
@@ -197,11 +218,45 @@ def _read_audit_tail(project_root: Path, limit: int = MAX_AUDIT_TAIL_LINES) -> l
                 obj["summary"] = COMMON.redact_secrets(str(obj.get("summary", "")))[:200]
                 obj["error"] = COMMON.redact_secrets(str(obj.get("error", "")))[:200]
                 obj["agentRole"] = str(obj.get("agentRole") or "primary")
+                if obj.get("activeSkill"):
+                    obj["activeSkill"] = COMMON.redact_secrets(str(obj.get("activeSkill")))[:64]
+                if obj.get("skillTrigger"):
+                    obj["skillTrigger"] = str(obj.get("skillTrigger"))[:32]
                 entries.append(obj)
         except json.JSONDecodeError:
             continue
     entries.reverse()
     return entries
+
+
+def _read_papercuts(project_root: Path, limit: int = 80) -> list[dict[str, Any]]:
+    raw = _safe_read_text(project_root / ".agent-state" / COMMON.PAPERCUTS_LOG_NAME)
+    if not raw:
+        return []
+    items: list[dict[str, Any]] = []
+    for line in raw.splitlines()[-limit:]:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        items.append(
+            {
+                "timestamp": str(obj.get("timestamp") or "")[:40],
+                "skill": COMMON.redact_secrets(str(obj.get("skill") or "general"))[:64],
+                "symptom": COMMON.redact_secrets(str(obj.get("symptom") or ""))[:240],
+                "tried": COMMON.redact_secrets(str(obj.get("tried") or ""))[:240],
+                "expected": COMMON.redact_secrets(str(obj.get("expected") or ""))[:240],
+                "actual": COMMON.redact_secrets(str(obj.get("actual") or ""))[:240],
+                "suggested_fix": COMMON.redact_secrets(str(obj.get("suggested_fix") or ""))[:300],
+            }
+        )
+    items.reverse()
+    return items
 
 
 def _load_loop_state_raw(project_root: Path) -> dict[str, Any]:
@@ -215,10 +270,578 @@ def _load_loop_state_raw(project_root: Path) -> dict[str, Any]:
         return {"tripped": True, "tripReason": "Corrupt loop_state.json"}
 
 
+def _parse_iso_ts(raw_ts: Any) -> float:
+    if not isinstance(raw_ts, str) or not raw_ts.strip():
+        return 0.0
+    text = raw_ts.strip()
+    if text.endswith("Z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.datetime.fromisoformat(text).timestamp()
+    except ValueError:
+        return 0.0
+
+
+def _decode_tool_arg(value: Any) -> Any:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if (stripped.startswith('"') and stripped.endswith('"')) or (
+            stripped.startswith("[") and stripped.endswith("]")
+        ) or (stripped.startswith("{") and stripped.endswith("}")):
+            try:
+                return json.loads(stripped)
+            except json.JSONDecodeError:
+                if len(stripped) >= 2 and stripped.startswith('"') and stripped.endswith('"'):
+                    return stripped[1:-1]
+                return value
+        if stripped in ("true", "false"):
+            return stripped == "true"
+        if stripped.isdigit():
+            try:
+                return int(stripped)
+            except ValueError:
+                pass
+    return value
+
+
+def _decode_args_dict(raw_args: Any) -> dict[str, Any]:
+    if not isinstance(raw_args, dict):
+        return {}
+    return {str(k): _decode_tool_arg(v) for k, v in raw_args.items()}
+
+
+def _normalize_path_str(raw_path: str) -> str:
+    norm = raw_path.strip().replace("\\", "/")
+    if norm.startswith("file:///"):
+        parsed = unquote(urlparse(norm).path or "")
+        if len(parsed) >= 3 and parsed[0] == "/" and parsed[2] == ":":
+            parsed = parsed[1:]
+        norm = parsed
+    if len(norm) >= 2 and norm[1] == ":":
+        norm = norm[0].lower() + norm[1:]
+    return norm.rstrip("/")
+
+
+def _shorten_path_for_display(raw_path: str, project_root_norm: str = "") -> str:
+    norm = _normalize_path_str(raw_path)
+    if project_root_norm and norm.lower().startswith(project_root_norm.lower() + "/"):
+        return norm[len(project_root_norm) + 1 :]
+    parts = [p for p in norm.split("/") if p]
+    if len(parts) <= 3:
+        return "/".join(parts) or raw_path
+    return ".../" + "/".join(parts[-3:])
+
+
+def _summarize_runtime_tool(tool_name: str, args: dict[str, Any], project_root_norm: str = "") -> str:
+    low = tool_name.lower()
+    if low in ("run_command", "bash", "execute_command", "shell"):
+        summary = str(args.get("toolSummary") or "").strip()
+        cmd = str(args.get("CommandLine") or args.get("command") or "").strip()
+        cmd_clean = re.sub(r"^\s*Set-Location\s+['\"][^'\"]+['\"]\s*;\s*", "", cmd, flags=re.IGNORECASE)
+        if summary and cmd_clean:
+            text = f"{summary}: {cmd_clean}"
+        else:
+            text = summary or cmd_clean or "komut"
+        return COMMON.redact_secrets(text)[:140]
+    for key in ("Path", "path", "TargetFile", "AbsolutePath", "file_path", "DirectoryPath"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            return COMMON.redact_secrets(_shorten_path_for_display(val, project_root_norm))[:140]
+    if low == "invoke_subagent":
+        role = str(args.get("Role") or "")
+        tname = str(args.get("TypeName") or "")
+        return COMMON.redact_secrets(f"{role} ({tname})".strip())[:140]
+    if low == "send_message":
+        rec = str(args.get("Recipient") or "")[:8]
+        return f"Mesaj -> {rec}" if rec else "Mesaj gönder"
+    if low == "search_web":
+        return COMMON.redact_secrets(str(args.get("query") or "Web araması"))[:140]
+    if low == "call_mcp_tool":
+        return COMMON.redact_secrets(f"{args.get('ServerName', '')}/{args.get('ToolName', '')}".strip("/"))[:140]
+    keys = sorted(str(k) for k in args.keys())[:6]
+    return f"arg_keys={','.join(keys)}" if keys else tool_name
+
+
+def _read_tail_lines(path: Path, max_bytes: int) -> list[str]:
+    try:
+        size = path.stat().st_size
+        with path.open("rb") as fh:
+            if size > max_bytes:
+                fh.seek(size - max_bytes)
+                raw = fh.read()
+                # Drop potentially truncated first partial line
+                nl = raw.find(b"\n")
+                if nl >= 0:
+                    raw = raw[nl + 1 :]
+            else:
+                raw = fh.read()
+        return raw.decode("utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+
+
+def _read_head_lines(path: Path, max_bytes: int = 16384, max_lines: int = 12) -> list[str]:
+    try:
+        with path.open("rb") as fh:
+            raw = fh.read(max_bytes)
+        return raw.decode("utf-8", errors="replace").splitlines()[:max_lines]
+    except OSError:
+        return []
+
+
+def _clean_user_request_text(raw_text: str) -> str:
+    cleaned = re.sub(r"</?USER_REQUEST>", "", raw_text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return COMMON.redact_secrets(cleaned)[:220]
+
+
+def _parse_task_md_steps(task_md_path: Path) -> list[dict[str, str]]:
+    text = _safe_read_text(task_md_path, max_bytes=16384)
+    if not text:
+        return []
+    steps: list[dict[str, str]] = []
+    for line in text.splitlines():
+        m = re.match(r"^\s*[-*]\s*\[([ xX/!-])\]\s+(.+)$", line)
+        if not m:
+            continue
+        mark = m.group(1)
+        title = COMMON.redact_secrets(m.group(2).strip())[:100]
+        if mark in ("x", "X"):
+            st = "done"
+        elif mark == "/":
+            st = "in_progress"
+        elif mark == "!":
+            st = "failed"
+        elif mark == "-":
+            st = "skipped"
+        else:
+            st = "pending"
+        steps.append({"title": title, "status": st})
+    return steps[-12:]
+
+
+def _match_project_for_session(
+    path_hints: list[str],
+    project_registry: dict[str, dict[str, Any]],
+) -> tuple[str, str]:
+    """Match normalized path hints (newest-first) against registered projects."""
+    normalized_projects: list[tuple[str, str]] = []
+    for pid, meta in project_registry.items():
+        pnorm = _normalize_path_str(str(meta["path"]))
+        normalized_projects.append((pid, pnorm))
+    normalized_projects.sort(key=lambda item: len(item[1]), reverse=True)
+
+    for hint in path_hints:
+        h_norm = _normalize_path_str(hint)
+        h_low = h_norm.lower()
+        for pid, pnorm in normalized_projects:
+            p_low = pnorm.lower()
+            if p_low and p_low in h_low:
+                return pid, str(project_registry[pid]["path"])
+
+    # Fallback: return the most recent path/workspace folder name for display
+    for hint in path_hints:
+        h_norm = _normalize_path_str(hint)
+        if "/" in h_norm:
+            return "", h_norm
+    return "", ""
+
+
+def _parse_runtime_session(
+    conv_dir: Path,
+    project_registry: dict[str, dict[str, Any]],
+    now_ts: float,
+) -> dict[str, Any] | None:
+    """Extract secret-redacted live operational telemetry from an Antigravity brain directory."""
+    transcript_path = conv_dir / ".system_generated" / "logs" / "transcript.jsonl"
+    if not transcript_path.is_file() or _is_reparse_or_symlink(transcript_path):
+        return None
+    try:
+        tr_stat = transcript_path.stat()
+        transcript_mtime = tr_stat.st_mtime
+        transcript_mtime_ns = tr_stat.st_mtime_ns
+        transcript_size = tr_stat.st_size
+    except OSError:
+        return None
+
+    tasks_dir = conv_dir / ".system_generated" / "tasks"
+    latest_task_mtime = 0.0
+    latest_task_mtime_ns = 0
+    if tasks_dir.is_dir() and not _is_reparse_or_symlink(tasks_dir):
+        try:
+            for tf in tasks_dir.iterdir():
+                if tf.is_file() and tf.suffix == ".log":
+                    st = tf.stat()
+                    latest_task_mtime = max(latest_task_mtime, st.st_mtime)
+                    latest_task_mtime_ns = max(latest_task_mtime_ns, st.st_mtime_ns)
+        except OSError:
+            pass
+
+    effective_mtime = max(transcript_mtime, latest_task_mtime)
+    if (now_ts - effective_mtime) > RECENT_RUNTIME_WINDOW_SEC:
+        return None
+
+    subagents_dir = conv_dir / ".system_generated" / "subagents"
+    sub_dir_mtime_ns = 0
+    if subagents_dir.is_dir() and not _is_reparse_or_symlink(subagents_dir):
+        try:
+            sub_dir_mtime_ns = subagents_dir.stat().st_mtime_ns
+        except OSError:
+            pass
+    cache_key = str(conv_dir)
+    cache_sig = (
+        transcript_mtime_ns,
+        transcript_size,
+        latest_task_mtime_ns,
+        sub_dir_mtime_ns,
+        tuple((pid, str(meta.get("path"))) for pid, meta in project_registry.items()),
+    )
+    with _RUNTIME_CACHE_LOCK:
+        cached_entry = _RUNTIME_SESSION_CACHE.get(cache_key)
+        if cached_entry is not None and cached_entry[0] == cache_sig:
+            cached_copy = dict(cached_entry[1])
+            cached_copy["status"] = (
+                "active"
+                if (cached_copy.get("activeTasks") or (now_ts - float(cached_copy.get("updatedAt") or 0)) <= ACTIVE_AGENT_WINDOW_SEC)
+                else "idle"
+            )
+            return cached_copy
+
+    conv_id = conv_dir.name
+    tail_lines = _read_tail_lines(transcript_path, MAX_TRANSCRIPT_TAIL_BYTES)
+    head_lines = _read_head_lines(transcript_path) if transcript_path.stat().st_size > MAX_TRANSCRIPT_TAIL_BYTES else []
+
+    user_goal = ""
+    current_focus = ""
+    steps: list[dict[str, str]] = []
+    model = ""
+    step_count = 0
+    last_activity_at = effective_mtime
+    last_assistant_summary = ""
+    role = "primary"
+    last_status = "ok"
+    is_subagent_session = False
+
+    started_tasks: dict[str, dict[str, Any]] = {}
+    finished_task_ids: set[str] = set()
+    raw_tool_events: list[dict[str, Any]] = []
+    path_hints_chronological: list[str] = []
+    has_running_step = False
+    running_step_ts = 0.0
+
+    for raw in head_lines:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("type") == "USER_INPUT" and not user_goal:
+            user_goal = _clean_user_request_text(str(obj.get("content") or ""))
+        if isinstance(obj, dict) and obj.get("type") == "SYSTEM_MESSAGE":
+            is_subagent_session = True
+
+    for raw in tail_lines:
+        raw = raw.strip()
+        if not raw:
+            continue
+        try:
+            obj = json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(obj, dict):
+            continue
+
+        st_idx = obj.get("step_index")
+        if isinstance(st_idx, int):
+            step_count = max(step_count, st_idx + 1)
+
+        ts = _parse_iso_ts(obj.get("created_at"))
+        if ts > 0:
+            last_activity_at = max(last_activity_at, ts)
+
+        ev_type = str(obj.get("type") or "")
+        ev_status = str(obj.get("status") or "")
+        ev_content = str(obj.get("content") or "")
+
+        if ev_type == "USER_INPUT":
+            cleaned_req = _clean_user_request_text(ev_content)
+            if cleaned_req:
+                user_goal = cleaned_req
+            path_hints_chronological.append(ev_content[:400])
+        elif ev_type == "SYSTEM_MESSAGE":
+            if st_idx == 0:
+                is_subagent_session = True
+            for m in re.finditer(r'Task id "([^"]+)" finished with result:', ev_content):
+                finished_task_ids.add(m.group(1))
+            for m in re.finditer(r"sender=([^\s]+/task-\d+)", ev_content):
+                finished_task_ids.add(m.group(1))
+        elif ev_type == "GENERIC":
+            if ev_status == "ERROR":
+                last_status = "error"
+            elif ev_status == "DONE":
+                last_status = "ok"
+            if ev_status == "RUNNING":
+                has_running_step = True
+                running_step_ts = max(running_step_ts, ts or effective_mtime)
+                m_tid = re.search(r"Tool is running as a background task with task id:\s*([^\s]+)", ev_content)
+                if m_tid:
+                    tid = m_tid.group(1).strip()
+                    m_desc = re.search(r"Task Description:\s*(.+?)(?:\nTask logs are available at:|\nLog output:|$)", ev_content, re.DOTALL)
+                    desc = COMMON.redact_secrets(re.sub(r"\s+", " ", m_desc.group(1)).strip())[:180] if m_desc else ""
+                    started_tasks[tid] = {
+                        "taskId": tid,
+                        "description": desc,
+                        "startedAt": ts or effective_mtime,
+                    }
+                    if desc:
+                        path_hints_chronological.append(desc)
+            else:
+                has_running_step = False
+
+            if "Completed At:" in ev_content and "Command exited with code" in ev_content:
+                last_status = "error" if "Command exited with code 0" not in ev_content else "ok"
+
+        elif ev_type == "PLANNER_RESPONSE":
+            if obj.get("model"):
+                model = str(obj.get("model"))
+            if ev_content.strip():
+                last_assistant_summary = COMMON.redact_secrets(re.sub(r"\s+", " ", ev_content).strip())[:240]
+            tcs = obj.get("tool_calls")
+            if isinstance(tcs, list):
+                for tc in tcs:
+                    if not isinstance(tc, dict):
+                        continue
+                    tname = str(tc.get("name") or "")
+                    targs = _decode_args_dict(tc.get("args"))
+                    if tname == "update_focus":
+                        f_val = str(targs.get("focus") or "").strip()
+                        if f_val:
+                            current_focus = COMMON.redact_secrets(f_val)[:180]
+                    elif tname == "update_steps":
+                        raw_steps = targs.get("steps")
+                        if isinstance(raw_steps, list):
+                            parsed_steps: list[dict[str, str]] = []
+                            for item in raw_steps[:12]:
+                                if isinstance(item, dict) and item.get("title"):
+                                    parsed_steps.append(
+                                        {
+                                            "title": COMMON.redact_secrets(str(item["title"]))[:100],
+                                            "status": str(item.get("status") or "pending"),
+                                        }
+                                    )
+                            if parsed_steps:
+                                steps = parsed_steps
+                    else:
+                        for arg_k in ("Path", "path", "TargetFile", "AbsolutePath", "file_path", "DirectoryPath", "Cwd", "CommandLine", "command"):
+                            av = targs.get(arg_k)
+                            if isinstance(av, str) and av.strip():
+                                path_hints_chronological.append(av[:300])
+                        raw_tool_events.append(
+                            {
+                                "timestamp": str(obj.get("created_at") or ""),
+                                "toolName": tname,
+                                "args": targs,
+                            }
+                        )
+
+    if not steps and (conv_dir / "task.md").is_file():
+        steps = _parse_task_md_steps(conv_dir / "task.md")
+
+    # Collect subagent metadata
+    subagents_dir = conv_dir / ".system_generated" / "subagents"
+    subagents: list[dict[str, Any]] = []
+    workspace_uris: list[str] = []
+    if subagents_dir.is_dir() and not _is_reparse_or_symlink(subagents_dir):
+        try:
+            sub_files = sorted(subagents_dir.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            sub_files = []
+        for sf in sub_files[:12]:
+            if not sf.is_file() or sf.suffix != ".json" or _is_reparse_or_symlink(sf):
+                continue
+            raw_sf = _safe_read_text(sf, max_bytes=8192)
+            if not raw_sf:
+                continue
+            try:
+                s_obj = json.loads(raw_sf)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(s_obj, dict):
+                continue
+            desc = s_obj.get("subagentDescriptor") if isinstance(s_obj.get("subagentDescriptor"), dict) else {}
+            ws_list = s_obj.get("workspaceUris") if isinstance(s_obj.get("workspaceUris"), list) else []
+            for w in ws_list:
+                if isinstance(w, str):
+                    workspace_uris.append(w)
+            sub_id = str(s_obj.get("conversationId") or sf.stem)
+            sub_state = str(s_obj.get("state") or "UNKNOWN")
+            subagents.append(
+                {
+                    "conversationId": sub_id,
+                    "typeName": str(desc.get("typeName") or "subagent"),
+                    "role": COMMON.redact_secrets(str(desc.get("role") or "subagent"))[:80],
+                    "state": sub_state,
+                    "spawnStepIndex": int(s_obj.get("spawnStepIndex") or 0),
+                }
+            )
+
+    hints_newest_first = list(reversed(path_hints_chronological)) + workspace_uris
+    matched_project_id, matched_workspace = _match_project_for_session(hints_newest_first, project_registry)
+    matched_root_norm = _normalize_path_str(matched_workspace) if matched_workspace else ""
+
+    # Active background tasks (running and not yet notified finished)
+    active_tasks: list[dict[str, Any]] = []
+    for tid, tinfo in started_tasks.items():
+        if tid in finished_task_ids:
+            continue
+        # Only treat as active if started/updated within last 45 minutes
+        task_short = tid.split("/")[-1]
+        log_file = tasks_dir / f"{task_short}.log"
+        log_mtime = tinfo.get("startedAt", 0.0)
+        log_tail = ""
+        if log_file.is_file() and not _is_reparse_or_symlink(log_file):
+            try:
+                log_mtime = max(log_mtime, log_file.stat().st_mtime)
+            except OSError:
+                pass
+            tail_log_lines = [ln.strip() for ln in _read_tail_lines(log_file, MAX_TASK_LOG_TAIL_BYTES) if ln.strip()]
+            log_tail = COMMON.redact_secrets("\n".join(tail_log_lines[-6:]))[:420]
+        if (now_ts - log_mtime) <= 2700.0:
+            active_tasks.append(
+                {
+                    "taskId": task_short,
+                    "description": tinfo.get("description", ""),
+                    "startedAt": tinfo.get("startedAt", 0.0),
+                    "updatedAt": log_mtime,
+                    "logTail": log_tail,
+                }
+            )
+            last_activity_at = max(last_activity_at, log_mtime)
+
+    recent_tools: list[dict[str, str]] = []
+    for ev in raw_tool_events[-10:]:
+        recent_tools.append(
+            {
+                "timestamp": ev["timestamp"],
+                "toolName": ev["toolName"],
+                "summary": _summarize_runtime_tool(ev["toolName"], ev["args"], matched_root_norm),
+            }
+        )
+    recent_tools.reverse()
+
+    last_tool = recent_tools[0]["toolName"] if recent_tools else ("update_focus" if current_focus else "—")
+    last_summary = recent_tools[0]["summary"] if recent_tools else (current_focus or last_assistant_summary)
+
+    if active_tasks or (has_running_step and (now_ts - running_step_ts) <= 900.0):
+        status = "active"
+    elif (now_ts - last_activity_at) <= ACTIVE_AGENT_WINDOW_SEC:
+        status = "active"
+    else:
+        status = "idle"
+
+    if is_subagent_session and role == "primary":
+        role = "subagent"
+
+    session_obj = {
+        "conversationId": conv_id,
+        "role": role,
+        "source": "runtime",
+        "model": model,
+        "stepCount": step_count,
+        "lastUserInput": user_goal,
+        "currentFocus": current_focus,
+        "steps": steps,
+        "lastAssistantSummary": last_assistant_summary,
+        "activeTasks": active_tasks,
+        "recentTools": recent_tools,
+        "subagents": subagents,
+        "isSubagentSession": is_subagent_session,
+        "matchedProjectId": matched_project_id,
+        "matchedWorkspace": matched_workspace,
+        "status": status,
+        "lastTool": last_tool,
+        "lastSummary": last_summary[:160],
+        "lastStatus": last_status,
+        "totalCalls": len(raw_tool_events),
+        "callsLastMinute": 0,
+        "consecutiveErrors": 0,
+        "tripped": False,
+        "tripReason": "",
+        "updatedAt": last_activity_at,
+    }
+    with _RUNTIME_CACHE_LOCK:
+        if len(_RUNTIME_SESSION_CACHE) >= 64:
+            oldest_key = next(iter(_RUNTIME_SESSION_CACHE))
+            _RUNTIME_SESSION_CACHE.pop(oldest_key, None)
+        _RUNTIME_SESSION_CACHE[cache_key] = (cache_sig, dict(session_obj))
+    return session_obj
+
+
+def _collect_runtime_sessions(
+    brain_dir: Path | None,
+    project_registry: dict[str, dict[str, Any]],
+    now_ts: float,
+) -> dict[str, dict[str, Any]]:
+    """Discover active and recent Antigravity agent sessions under `brain_dir`."""
+    if brain_dir is None or not brain_dir.is_dir() or _is_reparse_or_symlink(brain_dir):
+        return {}
+    candidates: list[tuple[float, Path]] = []
+    try:
+        for child in brain_dir.iterdir():
+            if not child.is_dir() or child.name.startswith(".") or _is_reparse_or_symlink(child):
+                continue
+            tpath = child / ".system_generated" / "logs" / "transcript.jsonl"
+            if not tpath.is_file():
+                continue
+            try:
+                mtime = tpath.stat().st_mtime
+            except OSError:
+                continue
+            if (now_ts - mtime) <= RECENT_RUNTIME_WINDOW_SEC:
+                candidates.append((mtime, child))
+    except OSError:
+        return {}
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    sessions: dict[str, dict[str, Any]] = {}
+    for _, conv_dir in candidates[:20]:
+        parsed = _parse_runtime_session(conv_dir, project_registry, now_ts)
+        if parsed is not None:
+            sessions[parsed["conversationId"]] = parsed
+
+    # Enrich subagent entries with live details from their own runtime session when present
+    for sess in sessions.values():
+        enriched_subs: list[dict[str, Any]] = []
+        for sub in sess.get("subagents", []):
+            sub_rt = sessions.get(sub["conversationId"])
+            enriched = dict(sub)
+            if sub_rt:
+                enriched["status"] = sub_rt.get("status", "idle")
+                enriched["currentFocus"] = sub_rt.get("currentFocus", "")
+                enriched["lastTool"] = sub_rt.get("lastTool", "—")
+                enriched["lastSummary"] = sub_rt.get("lastAssistantSummary") or sub_rt.get("lastSummary", "")
+                enriched["updatedAt"] = sub_rt.get("updatedAt", 0)
+                enriched["model"] = sub_rt.get("model", "")
+            enriched_subs.append(enriched)
+        enriched_subs.sort(
+            key=lambda s: (
+                s.get("status") != "active",
+                -float(s.get("updatedAt") or 0),
+                -int(s.get("spawnStepIndex") or 0),
+            )
+        )
+        sess["subagents"] = enriched_subs
+    return sessions
+
+
 def _extract_agents_list(
     loop_state: dict[str, Any],
     emergency_stop: dict[str, Any] | None,
     now_ts: float,
+    runtime_sessions: dict[str, dict[str, Any]] | None = None,
+    project_id: str = "",
 ) -> list[dict[str, Any]]:
     raw_agents = loop_state.get("agents")
     buckets: list[dict[str, Any]] = []
@@ -229,8 +852,9 @@ def _extract_agents_list(
     elif loop_state.get("conversationId") or loop_state.get("totalCalls") or loop_state.get("recentCallTimestamps"):
         buckets.append(loop_state)
 
-    out: list[dict[str, Any]] = []
+    merged: dict[str, dict[str, Any]] = {}
     for b in buckets:
+        conv_id = str(b.get("conversationId") or "default")
         updated_at = b.get("updatedAt")
         recent_calls = [
             t
@@ -247,24 +871,75 @@ def _extract_agents_list(
         else:
             status = "idle"
 
-        out.append(
-            {
-                "conversationId": str(b.get("conversationId") or "default"),
-                "role": str(b.get("role") or "primary"),
-                "lastUserInput": COMMON.redact_secrets(str(b.get("lastUserInput") or ""))[:140],
-                "status": status,
-                "lastTool": str(b.get("lastTool") or "—"),
-                "lastSummary": COMMON.redact_secrets(str(b.get("lastSummary") or ""))[:160],
-                "lastStatus": str(b.get("lastStatus") or "ok"),
-                "totalCalls": int(b.get("totalCalls", 0) or 0),
-                "callsLastMinute": len(recent_calls),
-                "consecutiveErrors": int(b.get("consecutiveErrors", 0) or 0),
-                "tripped": is_tripped,
-                "tripReason": str(b.get("tripReason") or ""),
-                "updatedAt": updated_at if isinstance(updated_at, (int, float)) else 0,
-            }
-        )
+        merged[conv_id] = {
+            "conversationId": conv_id,
+            "role": str(b.get("role") or "primary"),
+            "source": "hooks",
+            "model": "",
+            "stepCount": 0,
+            "lastUserInput": COMMON.redact_secrets(str(b.get("lastUserInput") or ""))[:220],
+            "currentFocus": "",
+            "steps": [],
+            "lastAssistantSummary": "",
+            "activeTasks": [],
+            "recentTools": [],
+            "subagents": [],
+            "matchedProjectId": project_id,
+            "matchedWorkspace": "",
+            "status": status,
+            "lastTool": str(b.get("lastTool") or "—"),
+            "lastSummary": COMMON.redact_secrets(str(b.get("lastSummary") or ""))[:160],
+            "lastStatus": str(b.get("lastStatus") or "ok"),
+            "totalCalls": int(b.get("totalCalls", 0) or 0),
+            "callsLastMinute": len(recent_calls),
+            "consecutiveErrors": int(b.get("consecutiveErrors", 0) or 0),
+            "tripped": is_tripped,
+            "tripReason": str(b.get("tripReason") or ""),
+            "lastSkill": str(b.get("lastSkill") or ""),
+            "skillInvocations": b.get("skillInvocations") if isinstance(b.get("skillInvocations"), dict) else {},
+            "updatedAt": updated_at if isinstance(updated_at, (int, float)) else 0,
+        }
 
+    # Merge matching Antigravity runtime sessions for this project
+    child_subagent_ids: set[str] = set()
+    if runtime_sessions:
+        for rt in runtime_sessions.values():
+            if rt.get("matchedProjectId") != project_id:
+                continue
+            for sub in rt.get("subagents", []):
+                if sub.get("conversationId"):
+                    child_subagent_ids.add(sub["conversationId"])
+
+        for cid, rt in runtime_sessions.items():
+            matches_project = rt.get("matchedProjectId") == project_id
+            if not matches_project and cid not in merged:
+                continue
+            if cid in child_subagent_ids and cid not in merged:
+                # Shown nested under its parent agent card to avoid clutter on mobile
+                continue
+            if cid in merged:
+                hook_item = merged[cid]
+                hook_item["source"] = "hooks+runtime"
+                hook_item["model"] = rt.get("model", "")
+                hook_item["stepCount"] = rt.get("stepCount", 0)
+                hook_item["currentFocus"] = rt.get("currentFocus", "")
+                hook_item["steps"] = rt.get("steps", [])
+                hook_item["lastAssistantSummary"] = rt.get("lastAssistantSummary", "")
+                hook_item["activeTasks"] = rt.get("activeTasks", [])
+                hook_item["recentTools"] = rt.get("recentTools", [])
+                hook_item["subagents"] = rt.get("subagents", [])
+                if not hook_item["lastUserInput"] and rt.get("lastUserInput"):
+                    hook_item["lastUserInput"] = rt["lastUserInput"]
+                if rt.get("status") == "active" and hook_item["status"] == "idle":
+                    hook_item["status"] = "active"
+                hook_item["updatedAt"] = max(float(hook_item["updatedAt"] or 0), float(rt.get("updatedAt") or 0))
+            else:
+                item = dict(rt)
+                if emergency_stop is not None:
+                    item["status"] = "stopped"
+                merged[cid] = item
+
+    out = list(merged.values())
     out.sort(key=lambda a: (a["status"] != "active", -float(a["updatedAt"] or 0)))
     return out
 
@@ -273,11 +948,12 @@ def _summarize_project_tab(
     pid: str,
     meta: dict[str, Any],
     now_ts: float,
+    runtime_sessions: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     root: Path = meta["path"]
     stop_info = COMMON.read_emergency_stop(root)
     loop_state = _load_loop_state_raw(root)
-    agents = _extract_agents_list(loop_state, stop_info, now_ts)
+    agents = _extract_agents_list(loop_state, stop_info, now_ts, runtime_sessions=runtime_sessions, project_id=pid)
     active_count = sum(1 for a in agents if a["status"] == "active")
     tripped = bool(loop_state.get("tripped", False)) or any(a["tripped"] for a in agents)
     return {
@@ -292,198 +968,7 @@ def _summarize_project_tab(
 
 
 def _is_reparse_or_symlink(path_obj: Path) -> bool:
-    try:
-        st = os.lstat(str(path_obj))
-    except OSError:
-        return True
-    if stat.S_ISLNK(st.st_mode):
-        return True
-    if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400):
-        return True
-    return getattr(st, "st_reparse_tag", 0) in (0xA0000003, 0xA000000C)
-
-
-def resolve_staging_media_path(project_root: Path, raw_rel: str) -> Path | None:
-    """Resolve a media path strictly inside `<project_root>/staging/pending_review` (fail-closed)."""
-    if not raw_rel or "\x00" in raw_rel:
-        return None
-    norm = unquote(raw_rel).replace("\\", "/").lstrip("/")
-    parts = [p for p in norm.split("/") if p]
-    if not parts:
-        return None
-    for seg in parts:
-        if seg in (".", "..") or seg.startswith(".") or ":" in seg:
-            return None
-
-    staging_root = Path(os.path.realpath(str(project_root / "staging" / "pending_review")))
-    if not staging_root.is_dir() or _is_reparse_or_symlink(staging_root):
-        return None
-
-    cur = staging_root
-    for seg in parts:
-        cur = cur / seg
-        if not cur.exists() or _is_reparse_or_symlink(cur):
-            return None
-
-    if not cur.is_file() or cur.suffix.lower() not in STAGING_MEDIA_TYPES:
-        return None
-
-    canonical = Path(os.path.realpath(str(cur)))
-    root_norm = os.path.normcase(str(staging_root)).replace("\\", "/").casefold().rstrip("/")
-    target_norm = os.path.normcase(str(canonical)).replace("\\", "/").casefold().rstrip("/")
-    if target_norm != root_norm and not target_norm.startswith(root_norm + "/"):
-        return None
-    return canonical
-
-
-def _collect_staging_items(project_root: Path, project_id: str) -> list[dict[str, Any]]:
-    """List review-ready deliverables under `staging/pending_review/`."""
-    staging_root = project_root / "staging" / "pending_review"
-    if not staging_root.is_dir() or _is_reparse_or_symlink(staging_root):
-        return []
-    queue_root = project_root / "staging" / "approved_queue"
-    ledger_episodes: dict[str, Any] = {}
-    ledger_raw = _safe_read_text(project_root / "staging" / "published_ledger.json")
-    if ledger_raw:
-        try:
-            parsed_ledger = json.loads(ledger_raw)
-            if isinstance(parsed_ledger, dict) and isinstance(parsed_ledger.get("episodes"), dict):
-                ledger_episodes = parsed_ledger["episodes"]
-        except json.JSONDecodeError:
-            pass
-
-    items: list[dict[str, Any]] = []
-    try:
-        children = sorted(staging_root.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True)
-    except OSError:
-        return []
-
-    for sub in children[:20]:
-        if not sub.is_dir() or sub.name.startswith(".") or _is_reparse_or_symlink(sub):
-            continue
-        summary_data: dict[str, Any] = {}
-        summary_raw = _safe_read_text(sub / "staging_summary.json")
-        if summary_raw:
-            try:
-                parsed = json.loads(summary_raw)
-                if isinstance(parsed, dict):
-                    summary_data = parsed
-            except json.JSONDecodeError:
-                pass
-
-        prov_data: dict[str, Any] = {}
-        prov_raw = _safe_read_text(sub / "provenance.json")
-        if prov_raw:
-            try:
-                parsed = json.loads(prov_raw)
-                if isinstance(parsed, dict):
-                    prov_data = parsed
-            except json.JSONDecodeError:
-                pass
-
-        mp4s = sorted(p for p in sub.iterdir() if p.is_file() and p.suffix.lower() == ".mp4" and not _is_reparse_or_symlink(p))
-        imgs = sorted(
-            p
-            for p in sub.iterdir()
-            if p.is_file() and p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and not _is_reparse_or_symlink(p)
-        )
-        if not mp4s and not imgs:
-            continue
-
-        video_url = f"/media/{project_id}/{sub.name}/{mp4s[0].name}" if mp4s else ""
-        preview_urls = [f"/media/{project_id}/{sub.name}/{img.name}" for img in imgs[:4]]
-        size_bytes = int(summary_data.get("size_bytes") or (mp4s[0].stat().st_size if mp4s else 0))
-
-        queued = False
-        queued_platforms: list[str] = []
-        queued_dry_run = False
-        ticket_raw = _safe_read_text(queue_root / f"{sub.name}.json")
-        if ticket_raw:
-            try:
-                ticket_obj = json.loads(ticket_raw)
-                if isinstance(ticket_obj, dict):
-                    queued = True
-                    queued_platforms = [str(p) for p in ticket_obj.get("platforms", [])]
-                    queued_dry_run = bool(ticket_obj.get("dryRun", False))
-            except json.JSONDecodeError:
-                pass
-
-        ep_ledger = ledger_episodes.get(sub.name) if isinstance(ledger_episodes.get(sub.name), dict) else {}
-        raw_plats = ep_ledger.get("platforms") if isinstance(ep_ledger.get("platforms"), dict) else {}
-        publish_status: dict[str, dict[str, Any]] = {}
-        for plat_key, plat_val in raw_plats.items():
-            if isinstance(plat_val, dict):
-                publish_status[str(plat_key)] = {
-                    "status": str(plat_val.get("status") or "unknown"),
-                    "url": str(plat_val.get("url") or ""),
-                    "message": COMMON.redact_secrets(str(plat_val.get("message") or "")),
-                    "timestamp": str(plat_val.get("timestamp") or ""),
-                }
-
-        items.append(
-            {
-                "id": sub.name,
-                "title": COMMON.redact_secrets(str(summary_data.get("title") or sub.name)),
-                "durationSec": round(float(summary_data.get("duration_sec") or 0.0), 2),
-                "sizeMb": round(size_bytes / (1024 * 1024), 2) if size_bytes else 0.0,
-                "costUsd": float(summary_data.get("total_cost_usd", prov_data.get("total_cost_usd", 0.0)) or 0.0),
-                "requiresAiDisclosure": bool(prov_data.get("requires_ai_disclosure", False)),
-                "videoUrl": video_url,
-                "posterUrl": preview_urls[0] if preview_urls else "",
-                "previewUrls": preview_urls,
-                "queued": queued,
-                "queuedPlatforms": queued_platforms,
-                "queuedDryRun": queued_dry_run,
-                "publishStatus": publish_status,
-            }
-        )
-    return items
-
-
-ALLOWED_PUBLISH_PLATFORMS = ("youtube", "tiktok", "instagram")
-SAFE_ITEM_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-
-
-def write_staging_approval_ticket(
-    project_root: Path,
-    item_id: str,
-    platforms: list[str],
-    dry_run: bool = False,
-) -> tuple[int, dict[str, Any]]:
-    """Atomically write an operator-approved publish ticket into `staging/approved_queue/`."""
-    stop_info = COMMON.read_emergency_stop(project_root)
-    if stop_info:
-        return HTTPStatus.CONFLICT, {"error": "Emergency stop is active; clear stop before approving publish."}
-
-    if not SAFE_ITEM_ID_RE.fullmatch(item_id) or ".." in item_id:
-        return HTTPStatus.BAD_REQUEST, {"error": "Invalid staging itemId."}
-
-    staging_root = project_root / "staging" / "pending_review"
-    if not staging_root.is_dir() or _is_reparse_or_symlink(staging_root):
-        return HTTPStatus.NOT_FOUND, {"error": "Staging directory not found."}
-    item_dir = staging_root / item_id
-    if not item_dir.is_dir() or _is_reparse_or_symlink(item_dir):
-        return HTTPStatus.NOT_FOUND, {"error": "Staging item not found."}
-
-    clean_platforms = [p for p in dict.fromkeys(str(x).strip().lower() for x in platforms) if p in ALLOWED_PUBLISH_PLATFORMS]
-    if not clean_platforms:
-        return HTTPStatus.BAD_REQUEST, {"error": "At least one valid platform (youtube, tiktok, instagram) is required."}
-
-    queue_dir = project_root / "staging" / "approved_queue"
-    queue_dir.mkdir(parents=True, exist_ok=True)
-    ticket = {
-        "schemaVersion": "1.0",
-        "itemId": item_id,
-        "platforms": clean_platforms,
-        "dryRun": bool(dry_run),
-        "approvedAt": COMMON.utc_now_iso(),
-        "approvedVia": "mission-control",
-    }
-    ticket_path = queue_dir / f"{item_id}.json"
-    tmp_path = ticket_path.with_suffix(".tmp")
-    tmp_path.write_text(json.dumps(ticket, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
-    os.replace(tmp_path, ticket_path)
-    return HTTPStatus.OK, {"ok": True, "action": "staging-approve", "ticket": ticket}
+    return COMMON.is_reparse_or_symlink_path(path_obj)
 
 
 def build_snapshot(
@@ -493,11 +978,15 @@ def build_snapshot(
     active_project_id: str | None = None,
     control_enabled: bool = False,
     staging_media_enabled: bool = False,
+    studio_enabled: bool = False,
+    brain_dir: Path | None = None,
+    studio_job: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble a secret-redacted telemetry snapshot for the selected project and tabs."""
     resolved_root = Path(os.path.realpath(str(project_root)))
     try:
-        policy = COMMON.load_policy(policy_path)
+        base_policy = COMMON.load_policy(policy_path)
+        policy = COMMON.apply_project_policy_override(base_policy, resolved_root)
     except Exception:
         policy = {}
 
@@ -514,7 +1003,11 @@ def build_snapshot(
     elif active_project_id not in project_registry:
         active_project_id = next(iter(project_registry))
 
-    projects_summary = [_summarize_project_tab(pid, meta, now_ts) for pid, meta in project_registry.items()]
+    runtime_sessions = _collect_runtime_sessions(brain_dir, project_registry, now_ts)
+    projects_summary = [
+        _summarize_project_tab(pid, meta, now_ts, runtime_sessions=runtime_sessions)
+        for pid, meta in project_registry.items()
+    ]
 
     task_state_raw = _safe_read_text(agent_state_dir / "task_state.json")
     task_state: dict[str, Any] | None = None
@@ -535,7 +1028,49 @@ def build_snapshot(
 
     emergency_stop = COMMON.read_emergency_stop(resolved_root)
     loop_state = _load_loop_state_raw(resolved_root)
-    agents = _extract_agents_list(loop_state, emergency_stop, now_ts)
+    agents = _extract_agents_list(
+        loop_state,
+        emergency_stop,
+        now_ts,
+        runtime_sessions=runtime_sessions,
+        project_id=active_project_id,
+    )
+
+    child_subagent_ids: set[str] = set()
+    for sess in runtime_sessions.values():
+        for sub in sess.get("subagents", []):
+            if sub.get("conversationId"):
+                child_subagent_ids.add(sub["conversationId"])
+
+    other_active_agents: list[dict[str, Any]] = []
+    for cid, sess in runtime_sessions.items():
+        if sess.get("matchedProjectId") == active_project_id:
+            continue
+        if cid in child_subagent_ids:
+            continue
+        if sess.get("status") != "active" and not sess.get("activeTasks"):
+            continue
+        mpid = str(sess.get("matchedProjectId") or "")
+        mp_name = project_registry[mpid]["name"] if mpid in project_registry else ""
+        ws_raw = str(sess.get("matchedWorkspace") or "")
+        ws_label = Path(ws_raw).name if ws_raw else ""
+        other_active_agents.append(
+            {
+                "conversationId": cid,
+                "role": sess.get("role", "primary"),
+                "model": sess.get("model", ""),
+                "status": sess.get("status", "active"),
+                "matchedProjectId": mpid,
+                "matchedProjectName": mp_name,
+                "matchedWorkspaceLabel": ws_label,
+                "currentFocus": sess.get("currentFocus", ""),
+                "lastTool": sess.get("lastTool", "—"),
+                "lastSummary": sess.get("lastSummary", ""),
+                "activeTasksCount": len(sess.get("activeTasks", [])),
+                "updatedAt": sess.get("updatedAt", 0),
+            }
+        )
+    other_active_agents.sort(key=lambda a: -float(a["updatedAt"] or 0))
 
     recent_calls = [
         t
@@ -553,12 +1088,24 @@ def build_snapshot(
     )
 
     audit_entries = _read_audit_tail(resolved_root)
-    staging_items = _collect_staging_items(resolved_root, active_project_id)
+    papercuts = _read_papercuts(resolved_root)
+    staging_items = (
+        STUDIO.collect_staging_items(resolved_root, active_project_id)
+        if (staging_media_enabled or studio_enabled)
+        else []
+    )
+    studio_status = (
+        STUDIO.collect_studio_status(resolved_root, active_job=studio_job)
+        if studio_enabled
+        else {"available": False}
+    )
 
     return {
         "generatedAt": COMMON.utc_now_iso(),
         "controlEnabled": control_enabled,
         "stagingMediaEnabled": staging_media_enabled,
+        "studioEnabled": studio_enabled,
+        "runtimeTelemetryEnabled": brain_dir is not None,
         "activeProjectId": active_project_id,
         "projects": projects_summary,
         "projectName": project_registry[active_project_id]["name"],
@@ -568,11 +1115,14 @@ def build_snapshot(
         "hasRuntimeStateDir": runtime_state_dir.is_dir(),
         "emergencyStop": emergency_stop or {"active": False, "reason": "", "stoppedAt": ""},
         "agents": agents,
+        "otherActiveAgents": other_active_agents,
         "stagingItems": staging_items,
+        "studio": studio_status,
         "taskState": task_state,
         "taskStateError": task_state_error,
         "decisions": _parse_decisions_table(decisions_md),
         "decisionsRaw": decisions_md,
+        "papercuts": papercuts,
         "progressTail": "\n".join((progress_md or "").splitlines()[-60:]) if progress_md else "",
         "handoffRaw": handoff_md or "",
         "telemetry": {
@@ -606,13 +1156,16 @@ class MissionControlServer(ThreadingHTTPServer):
         project_registry: dict[str, dict[str, Any]] | None = None,
         control_enabled: bool = False,
         staging_media_enabled: bool = False,
+        studio_enabled: bool = False,
         cli_projects: list[str] | None = None,
         projects_config_path: str | None = None,
+        brain_dir: Path | None = None,
     ) -> None:
         if project_registry is None:
             resolved = Path(os.path.realpath(str(project_root or ".")))
+            slug = _slugify(resolved.name, set())
             project_registry = {
-                _slugify(resolved.name, set()): {"id": _slugify(resolved.name, set()), "name": resolved.name, "path": resolved}
+                slug: {"id": slug, "name": resolved.name, "path": resolved}
             }
         self._registry_lock = threading.Lock()
         self._cli_projects = list(cli_projects or [])
@@ -628,7 +1181,48 @@ class MissionControlServer(ThreadingHTTPServer):
         self.extra_allowed_hosts = normalize_allowed_hosts(extra_allowed_hosts)
         self.control_enabled = bool(control_enabled)
         self.staging_media_enabled = bool(staging_media_enabled)
+        self.studio_enabled = bool(studio_enabled)
+        self.brain_dir = Path(os.path.realpath(str(brain_dir))) if brain_dir is not None else None
+        self._studio_lock = threading.Lock()
+        self.studio_jobs: dict[str, dict[str, Any]] = {}
         super().__init__(server_address, MissionControlHandler)
+
+    def get_studio_job_snapshot(self, project_id: str) -> dict[str, Any] | None:
+        with self._studio_lock:
+            job = self.studio_jobs.get(project_id)
+            if job is None:
+                return None
+            copy_job = dict(job)
+            copy_job["logTail"] = list(job.get("logTail", []))
+            return copy_job
+
+    def try_start_studio_job(self, project_id: str, job_init: dict[str, Any]) -> bool:
+        with self._studio_lock:
+            cur = self.studio_jobs.get(project_id)
+            if cur and cur.get("status") == "running":
+                return False
+            self.studio_jobs[project_id] = job_init
+            return True
+
+    def append_studio_job_log(self, project_id: str, line: str) -> None:
+        with self._studio_lock:
+            job = self.studio_jobs.get(project_id)
+            if job is None:
+                return
+            logs = list(job.get("logTail", []))
+            logs.append(line)
+            if len(logs) > STUDIO_JOB_LOG_MAX_LINES:
+                logs = logs[-STUDIO_JOB_LOG_MAX_LINES:]
+            job["logTail"] = logs
+
+    def finish_studio_job(self, project_id: str, exit_code: int) -> None:
+        with self._studio_lock:
+            job = self.studio_jobs.get(project_id)
+            if job is None:
+                return
+            job["status"] = "done" if exit_code == 0 else "error"
+            job["exitCode"] = int(exit_code)
+            job["finishedAt"] = COMMON.utc_now_iso()
 
     def refresh_projects_if_changed(self) -> dict[str, dict[str, Any]]:
         """Hot-reload `--projects-config` cleanly when its mtime changes."""
@@ -686,7 +1280,12 @@ class MissionControlHandler(BaseHTTPRequestHandler):
         self.send_header("Vary", "Sec-Fetch-Dest, Sec-Fetch-Mode, Sec-Fetch-Site")
         self.send_header("Cache-Control", "no-store")
 
-    def _validate_request_origin(self, is_api: bool, is_mutation: bool = False) -> bool:
+    def _validate_request_origin(
+        self,
+        is_api: bool,
+        is_mutation: bool = False,
+        allow_binary_upload: bool = False,
+    ) -> bool:
         host = (self.headers.get("Host") or "").strip().lower()
         port = self.server.server_port
         allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", "127.0.0.1", "localhost"}
@@ -708,6 +1307,14 @@ class MissionControlHandler(BaseHTTPRequestHandler):
                 self.send_error(HTTPStatus.FORBIDDEN, "Missing X-Mission-Control-Action security header.")
                 return False
             ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if allow_binary_upload:
+                if ctype not in STUDIO_ALLOWED_UPLOAD_CONTENT_TYPES and not ctype.startswith("audio/"):
+                    self.send_error(
+                        HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                        "Content-Type must be application/octet-stream or audio/*.",
+                    )
+                    return False
+                return True
             if ctype != "application/json":
                 self.send_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "Content-Type must be application/json.")
                 return False
@@ -756,6 +1363,9 @@ class MissionControlHandler(BaseHTTPRequestHandler):
                 active_project_id=requested_id,
                 control_enabled=self.server.control_enabled,
                 staging_media_enabled=self.server.staging_media_enabled,
+                studio_enabled=self.server.studio_enabled,
+                brain_dir=self.server.brain_dir,
+                studio_job=self.server.get_studio_job_snapshot(requested_id) if self.server.studio_enabled else None,
             )
             self._send_json(HTTPStatus.OK, data)
             return
@@ -861,14 +1471,70 @@ class MissionControlHandler(BaseHTTPRequestHandler):
             return None
         return parsed
 
+    def _read_bounded_binary_body(self, max_bytes: int) -> bytes | None:
+        try:
+            length = int(self.headers.get("Content-Length") or "0")
+        except ValueError:
+            self.send_error(HTTPStatus.BAD_REQUEST, "Invalid Content-Length.")
+            return None
+        if length <= 0:
+            self.send_error(HTTPStatus.BAD_REQUEST, "Empty upload payload.")
+            return None
+        if length > max_bytes:
+            self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "Upload payload too large.")
+            return None
+        raw = self.rfile.read(length)
+        if not raw:
+            self.send_error(HTTPStatus.BAD_REQUEST, "Empty upload payload.")
+            return None
+        return raw
+
     def do_POST(self) -> None:
-        path = urlparse(self.path).path
-        if not self.server.control_enabled:
-            self._reject_mutation()
-            return
-        if path not in ("/api/emergency-stop", "/api/clear-stop", "/api/staging/approve"):
+        parsed_url = urlparse(self.path)
+        path = parsed_url.path
+        studio_routes = (
+            "/api/staging/approve",
+            "/api/studio/upload-voice",
+            "/api/studio/save-hf-token",
+            "/api/studio/generate",
+        )
+        control_routes = ("/api/emergency-stop", "/api/clear-stop")
+        if path in studio_routes:
+            if not self.server.studio_enabled:
+                self._reject_mutation()
+                return
+        elif path in control_routes:
+            if not self.server.control_enabled:
+                self._reject_mutation()
+                return
+        else:
+            if not self.server.control_enabled and not self.server.studio_enabled:
+                self._reject_mutation()
+                return
             self.send_error(HTTPStatus.NOT_FOUND, "Unknown control endpoint.")
             return
+
+        if path == "/api/studio/upload-voice":
+            if not self._validate_request_origin(is_api=True, is_mutation=True, allow_binary_upload=True):
+                return
+            payload_bytes = self._read_bounded_binary_body(MAX_VOICE_UPLOAD_BYTES)
+            if payload_bytes is None:
+                return
+            registry = self.server.refresh_projects_if_changed()
+            qs = parse_qs(parsed_url.query)
+            target_id = str((qs.get("project") or [self.server.default_project_id])[0])
+            if target_id not in registry:
+                self.send_error(HTTPStatus.NOT_FOUND, "Unknown projectId.")
+                return
+            raw_filename = str((qs.get("filename") or ["my_voice.m4a"])[0])
+            status_code, resp_payload = save_studio_voice_sample(
+                registry[target_id]["path"],
+                raw_filename=raw_filename,
+                payload=payload_bytes,
+            )
+            self._send_json(status_code, resp_payload)
+            return
+
         if not self._validate_request_origin(is_api=True, is_mutation=True):
             return
 
@@ -878,6 +1544,34 @@ class MissionControlHandler(BaseHTTPRequestHandler):
 
         registry = self.server.refresh_projects_if_changed()
         target_id = str(body.get("projectId") or self.server.default_project_id)
+
+        if path == "/api/studio/save-hf-token":
+            if target_id not in registry:
+                self.send_error(HTTPStatus.NOT_FOUND, "Unknown projectId.")
+                return
+            status_code, resp_payload = save_studio_hf_token(
+                registry[target_id]["path"],
+                raw_token=str(body.get("token") or ""),
+            )
+            self._send_json(status_code, resp_payload)
+            return
+
+        if path == "/api/studio/generate":
+            if target_id not in registry:
+                self.send_error(HTTPStatus.NOT_FOUND, "Unknown projectId.")
+                return
+            status_code, resp_payload = start_studio_generate_job(
+                self.server,
+                project_id=target_id,
+                project_root=registry[target_id]["path"],
+                script_name=str(body.get("script") or "").strip(),
+                voice_sample=str(body.get("voiceSample") or "").strip(),
+                formats=str(body.get("formats") or "16:9,9:16"),
+                use_voice_clone=bool(body.get("useVoiceClone", True)),
+                runner_fn=_run_studio_job_thread,
+            )
+            self._send_json(status_code, resp_payload)
+            return
 
         if path == "/api/staging/approve":
             if not self.server.staging_media_enabled:
@@ -971,7 +1665,33 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Enable strictly scoped read-only preview streaming for staging/pending_review/ MP4 and preview images.",
     )
+    parser.add_argument(
+        "--enable-studio",
+        action="store_true",
+        help="Enable optional ShortForge video studio & staging approval endpoints (studio_addon.py).",
+    )
+    parser.add_argument(
+        "--brain-dir",
+        default=None,
+        help="Optional Antigravity runtime brain directory (defaults to ~/.gemini/antigravity/brain when present).",
+    )
+    parser.add_argument(
+        "--no-brain-dir",
+        action="store_true",
+        help="Disable live Antigravity runtime session discovery.",
+    )
     args = parser.parse_args(argv)
+
+    brain_dir: Path | None = None
+    if not args.no_brain_dir:
+        if args.brain_dir:
+            candidate = Path(args.brain_dir).expanduser().resolve()
+            if candidate.is_dir():
+                brain_dir = candidate
+        else:
+            default_brain = Path.home() / ".gemini" / "antigravity" / "brain"
+            if default_brain.is_dir():
+                brain_dir = default_brain
 
     try:
         registry = resolve_project_registry(args.project, args.projects_config)
@@ -981,8 +1701,10 @@ def main(argv: list[str] | None = None) -> int:
             project_registry=registry,
             control_enabled=args.enable_control,
             staging_media_enabled=args.enable_staging_media,
+            studio_enabled=args.enable_studio,
             cli_projects=args.project,
             projects_config_path=args.projects_config,
+            brain_dir=brain_dir,
         )
     except ValueError as exc:
         sys.stderr.write(f"Configuration error: {exc}\n")

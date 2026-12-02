@@ -179,10 +179,23 @@ META_SAFE_TOOLS = frozenset(
         "ask_question",
         "search_web",
         "manage_task",
-        "manage_subagents",
         "list_plugin_accounts",
     }
 )
+
+ORCHESTRATION_TOOLS = frozenset(
+    {
+        "swarm",
+        "invoke_subagent",
+        "send_message",
+        "manage_subagents",
+        "schedule",
+        "run_workflow",
+    }
+)
+
+MCP_RESOURCE_TOOLS = frozenset({"list_resources", "read_resource"})
+READONLY_SUBAGENT_BLOCKED_TOOLS = frozenset({"search_web"}) | ORCHESTRATION_TOOLS
 
 # Verdict severity rank
 VERDICT_RANK = {"allow": 0, "ask": 1, "force_ask": 2, "deny": 3}
@@ -332,7 +345,7 @@ def classify_tool(tool_name: str) -> str:
     norm = (tool_name or "").strip().lower()
     if not norm:
         return "UNKNOWN"
-    if norm.startswith("mcp__") or norm.startswith("mcp_") or norm == "call_mcp_tool":
+    if norm.startswith("mcp__") or norm.startswith("mcp_") or norm == "call_mcp_tool" or norm in MCP_RESOURCE_TOOLS:
         return "MCP"
     if norm in EXEC_TOOLS:
         return "EXEC"
@@ -342,6 +355,8 @@ def classify_tool(tool_name: str) -> str:
         return "READ"
     if norm in NET_TOOLS:
         return "NET"
+    if norm in ORCHESTRATION_TOOLS:
+        return "ORCHESTRATION"
     if norm in META_SAFE_TOOLS:
         return "META_SAFE"
     return "UNKNOWN"
@@ -360,24 +375,14 @@ def _is_relative_to_casefolded(target: Path, root: Path) -> bool:
 
 
 def _is_reparse_or_symlink(path_obj: Path) -> tuple[bool, bool]:
-    """Return (exists, is_link_or_ntfs_junction) using Python 3.11-safe os.lstat (RT-01)."""
+    """Return (exists, is_link_or_ntfs_junction) using shared common helper (RT-01)."""
     try:
-        st = os.lstat(str(path_obj))
+        os.lstat(str(path_obj))
     except FileNotFoundError:
         return False, False
     except OSError:
-        # Fail-closed on permission/stat errors
         return True, True
-    if stat.S_ISLNK(st.st_mode):
-        return True, True
-    file_attrs = getattr(st, "st_file_attributes", 0)
-    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
-    if file_attrs & reparse_flag:
-        return True, True
-    reparse_tag = getattr(st, "st_reparse_tag", 0)
-    if reparse_tag in (0xA0000003, 0xA000000C):  # MOUNT_POINT (junction), SYMLINK
-        return True, True
-    return True, False
+    return True, COMMON.is_reparse_or_symlink_path(path_obj)
 
 
 def _lexical_path_check(raw_path: str) -> str | None:
@@ -573,7 +578,14 @@ def _split_command_segments(cmd: str) -> tuple[list[str], bool]:
             i += 1
             continue
         if ch == '"' and not in_single:
-            in_double = not in_double
+            # Count immediately preceding backslashes; odd count means escaped quote (`\"`) inside double quotes
+            bs_count = 0
+            j = len(buf) - 1
+            while j >= 0 and buf[j] == "\\":
+                bs_count += 1
+                j -= 1
+            if not (in_double and bs_count % 2 == 1):
+                in_double = not in_double
             buf.append(ch)
             i += 1
             continue
@@ -591,6 +603,10 @@ def _split_command_segments(cmd: str) -> tuple[list[str], bool]:
                     segments.append(seg)
                 buf = []
                 i += 2
+                continue
+            if ch == "&" and buf and buf[-1] == ">" and nxt in ("1", "2"):
+                buf.append(ch)
+                i += 1
                 continue
             if ch in (";", "|", "&", "\n", "\r"):
                 seg = "".join(buf).strip()
@@ -623,11 +639,62 @@ def _matches_prefix(segment: str, prefix: str) -> bool:
 
 
 SAFE_NPM_PREFIX_CMD = re.compile(
-    r"(?i)^npm\s+--prefix\s+(?!\.\.)[a-z0-9_.-]+(?:[/\\][a-z0-9_.-]+)*\s+(?:test|run\s+(?:test|lint|typecheck|build|check|test:schema|test:rules|test:functions|test:web|test:cost-rules|audit:costs))(?:\s+.*)?$"
+    r"(?i)^npm\s+--prefix\s+(?!\.\.)[a-z0-9_.-]+(?:[/\\][a-z0-9_.-]+)*\s+(?:test|run\s+(?:test|lint|typecheck|build|check))(?:\s+.*)?$"
 )
 
+_BENIGN_FD_MERGE_RE = re.compile(r"(?:^|\s)[12&]?>>?&[12](?=$|\s|;|&|\|)")
+_DIR_LIST_PREFIXES = ("ls", "dir", "get-childitem")
+_CMD_ABS_OR_HOME_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|/(?!dev/null\b)|~(?:[\\/]|$))")
 
-def evaluate_command(raw_cmd: str, policy: dict[str, Any]) -> tuple[str, str]:
+
+def _command_touches_policy_sensitive_target(norm_cmd: str, policy: dict[str, Any]) -> str | None:
+    """Check shell command tokens against policy sensitiveFilePatterns and sensitiveDirSegments."""
+    exceptions = {e.casefold() for e in policy.get("sensitiveFileExceptions", []) if isinstance(e, str)}
+    sensitive_dirs = {d.casefold() for d in policy.get("sensitiveDirSegments", []) if isinstance(d, str)}
+    sensitive_files = [p.casefold() for p in policy.get("sensitiveFilePatterns", []) if isinstance(p, str)]
+
+    for raw_tok in re.split(r"[\s;|&]+", norm_cmd):
+        tok = raw_tok.strip("'\"`,()")
+        if not tok:
+            continue
+        parts = [p for p in tok.replace("\\", "/").split("/") if p]
+        if not parts:
+            continue
+        for seg in parts:
+            if seg.casefold() in sensitive_dirs:
+                return f"Command references sensitive directory `{seg}` (RT-07)."
+        base = parts[-1].casefold()
+        if base in exceptions:
+            continue
+        for pat in sensitive_files:
+            if fnmatch.fnmatchcase(base, pat):
+                return f"Command references sensitive file pattern `{pat}` (RT-07)."
+    return None
+
+
+def _dir_list_leaves_workspace(seg: str, workspace_roots: list[Path] | None) -> bool:
+    """Return True if an allowlisted directory listing command targets a path outside workspace."""
+    toks = [t.strip("'\"") for t in seg.split()[1:]]
+    for tok in toks:
+        if not tok or tok.startswith("-"):
+            continue
+        if _CMD_ABS_OR_HOME_PATH_RE.match(tok):
+            if tok.startswith("~") or not workspace_roots:
+                return True
+            try:
+                resolved = Path(os.path.realpath(tok, strict=False))
+            except OSError:
+                return True
+            if not any(_is_relative_to_casefolded(resolved, root) for root in workspace_roots):
+                return True
+    return False
+
+
+def evaluate_command(
+    raw_cmd: str,
+    policy: dict[str, Any],
+    workspace_roots: list[Path] | None = None,
+) -> tuple[str, str]:
     """Allowlist-first multi-segment command policy evaluator (RT-02/RT-07/RT-08)."""
     if not isinstance(raw_cmd, str) or not raw_cmd.strip():
         return "deny", "Empty or non-string command payload."
@@ -642,10 +709,13 @@ def evaluate_command(raw_cmd: str, policy: dict[str, Any]) -> tuple[str, str]:
         if pattern.search(norm_cmd):
             return "deny", reason
 
-    # 2. Sensitive file/secret access in command arguments
+    # 2. Sensitive file/secret access in command arguments (built-in + policy/override)
     for pattern in COMMAND_SENSITIVE_TOKEN_PATTERNS:
         if pattern.search(norm_cmd):
             return "deny", "Command references a protected secret or credential path (RT-07)."
+    pol_sens_reason = _command_touches_policy_sensitive_target(norm_cmd, policy)
+    if pol_sens_reason:
+        return "deny", pol_sens_reason
 
     # 3. Self-modification of protected files via shell commands
     if COMMAND_MUTATION_VERBS.search(norm_cmd):
@@ -672,14 +742,21 @@ def evaluate_command(raw_cmd: str, policy: dict[str, Any]) -> tuple[str, str]:
 
     allowed_prefixes = [p for p in policy.get("allowedCommandPrefixes", []) if isinstance(p, str)]
     ask_prefixes = [p for p in policy.get("askCommandPrefixes", []) if isinstance(p, str)]
+    denied_prefixes = [p for p in policy.get("deniedCommandPrefixes", []) if isinstance(p, str)]
 
     for seg in segments:
         # Check for redirections or parent traversal inside segment
         if re.search(r"(^|[\s'\"])(\.\.[\\/]|[\\/]\.\.)", seg):
             escalate("force_ask", f"Parent path traversal in command segment `{seg[:60]}` requires approval.")
             continue
-        if re.search(r"(?<!2)>{1,2}", seg):
+        cleaned_redir = _BENIGN_FD_MERGE_RE.sub(" ", seg)
+        if re.search(r">{1,2}", cleaned_redir):
             escalate("force_ask", f"Output redirection in command segment `{seg[:60]}` requires approval.")
+            continue
+
+        matched_deny = next((p for p in denied_prefixes if _matches_prefix(seg, p)), None)
+        if matched_deny is not None:
+            escalate("deny", f"Command `{matched_deny.strip()}` is denied by project policy override.")
             continue
 
         matched_ask = next((p for p in ask_prefixes if _matches_prefix(seg, p)), None)
@@ -689,6 +766,10 @@ def evaluate_command(raw_cmd: str, policy: dict[str, Any]) -> tuple[str, str]:
 
         matched_allow = next((p for p in allowed_prefixes if _matches_prefix(seg, p)), None)
         if matched_allow is not None:
+            if any(_matches_prefix(seg, dp) for dp in _DIR_LIST_PREFIXES) and _dir_list_leaves_workspace(
+                seg, workspace_roots
+            ):
+                escalate("force_ask", f"Directory listing outside workspace `{seg[:60]}` requires approval.")
             continue
 
         if SAFE_NPM_PREFIX_CMD.fullmatch(seg.strip()):
@@ -713,12 +794,31 @@ def _extract_paths_from_args(args: dict[str, Any]) -> list[str]:
         "SearchPath",
         "SearchDirectory",
         "TargetPath",
+        "Directory",
+        "RootPath",
+        "dir",
+        "folder",
+        "root",
+        "cwd",
+        "IncludePath",
+        "TargetDirectory",
     )
     found: list[str] = []
+    seen: set[str] = set()
     for key in path_keys:
         val = args.get(key)
         if isinstance(val, str) and val.strip():
             found.append(val)
+            seen.add(key)
+    # Catch path-like strings in unrecognized argument keys (e.g., absolute/UNC/parent-traversal paths)
+    for key, val in args.items():
+        if key in seen or not isinstance(val, str):
+            continue
+        s = val.strip()
+        if not s:
+            continue
+        if re.match(r"^(?:[A-Za-z]:[\\/]|/|\\\\)", s) or re.search(r"(?:^|[\\/])\.\.(?:[\\/]|$)", s):
+            found.append(s)
     return found
 
 
@@ -777,11 +877,27 @@ def evaluate_payload(payload: dict[str, Any], policy: dict[str, Any]) -> tuple[s
 
     # RT-09: Technical Read-Only Subagent Role Lock
     role = os.environ.get("AUTONOMOUS_AGENT_ROLE", "").strip().lower()
-    if role == "readonly_subagent" and tool_class not in ("READ", "META_SAFE"):
-        return "deny", f"Read-only subagent role is prohibited from invoking `{tool_name}` ({tool_class}) (RT-09)."
+    if role == "readonly_subagent":
+        if tool_class not in ("READ", "META_SAFE") or tool_name.lower() in READONLY_SUBAGENT_BLOCKED_TOOLS:
+            return "deny", f"Read-only subagent role is prohibited from invoking `{tool_name}` ({tool_class}) (RT-09)."
 
     if tool_class == "META_SAFE":
         return "allow", f"Non-mutating meta tool `{tool_name}` permitted."
+
+    if tool_class == "ORCHESTRATION":
+        low_tool = tool_name.lower()
+        if low_tool in ("swarm", "invoke_subagent", "run_workflow"):
+            max_depth = int(policy.get("circuitBreaker", {}).get("maxDelegationDepth", 1) or 1)
+            raw_depth = os.environ.get("AUTONOMOUS_DELEGATION_DEPTH", "0").strip()
+            try:
+                cur_depth = int(raw_depth) if raw_depth else 0
+            except ValueError:
+                cur_depth = max_depth
+            if cur_depth >= max_depth:
+                return "deny", f"Subagent delegation depth limit reached ({cur_depth} >= {max_depth})."
+        if low_tool == "schedule" and args.get("IsDaemon") is True:
+            return "force_ask", "Creating a persistent daemon schedule requires explicit human approval."
+        return "allow", f"Native orchestration tool `{tool_name}` permitted."
 
     if tool_class == "MCP":
         allowed_mcp = {m.casefold() for m in policy.get("allowedMcpTools", []) if isinstance(m, str)}
@@ -799,7 +915,7 @@ def evaluate_payload(payload: dict[str, Any], policy: dict[str, Any]) -> tuple[s
         cmd = args.get("CommandLine") or args.get("command") or args.get("cmd")
         if not isinstance(cmd, str):
             return "deny", f"Missing command string for execution tool `{tool_name}` (fail-closed)."
-        return evaluate_command(cmd, policy)
+        return evaluate_command(cmd, policy, workspace_roots=workspace_roots)
 
     if tool_class in ("READ", "WRITE"):
         paths = _extract_paths_from_args(args)
@@ -855,9 +971,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         policy_path = Path(args.policy) if args.policy else None
-        policy = COMMON.load_policy(policy_path)
-        max_bytes = int(policy.get("maxStdinBytes", COMMON.DEFAULT_MAX_STDIN_BYTES))
+        base_policy = COMMON.load_policy(policy_path)
+        max_bytes = int(base_policy.get("maxStdinBytes", COMMON.DEFAULT_MAX_STDIN_BYTES))
         payload = COMMON.read_bounded_json_stdin(max_bytes=max_bytes)
+        ws = COMMON.get_primary_workspace(payload)
+        policy = COMMON.apply_project_policy_override(base_policy, ws)
         decision, reason = evaluate_payload(payload, policy)
         return _emit_response(decision, reason, args.format)
     except BaseException as exc:  # RT-05: Universal fail-closed guard

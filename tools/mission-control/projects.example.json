@@ -1,12 +1,12 @@
 {
   "projects": [
     {
-      "name": "Good4",
-      "path": "C:/Users/Nesli/Belgeler/clones/good4"
+      "name": "ExampleApp",
+      "path": "/absolute/path/to/example-app"
     },
     {
-      "name": "ShortForge",
-      "path": "C:/Users/Nesli/Documents/GitHub/shortforge-studio"
+      "name": "SecondProject",
+      "path": "/absolute/path/to/second-project"
     }
   ]
 }

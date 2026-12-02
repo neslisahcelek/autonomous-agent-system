@@ -14,11 +14,13 @@ autonomous-agent-system/
 ├── docs/
 │   ├── research-report.md                     # Kapsamlı Türkçe araştırma raporu (mimari, 20 canlı topluluk vakası, güvenlik matrisi, reddedilenler)
 │   ├── security-audit-ledger.md               # 46 adayın 6 kriterli Zero-Trust denetim tablosu + 22 karantina/ret kaydı + 10 red-team kuralı
-│   └── setup-guide.md                         # Antigravity, Claude Code, Cursor, Codex ve WSL2/DevContainer kurulum kılavuzu
+│   ├── setup-guide.md                         # Antigravity, Claude Code, Cursor, Codex ve WSL2/DevContainer kurulum kılavuzu
+│   └── system-architecture-presentation.html  # Etkileşimli mimari sunum (sıfır dış bağımlılık, çevrimdışı tek dosya HTML)
 ├── plugins/
 │   └── autonomous-core/                       # Antigravity-native, projeden bağımsız çekirdek eklenti
 │       ├── plugin.json                        # Eklenti manifesti
 │       ├── hooks.json                         # PreToolUse (*), PostToolUse (*), PreInvocation, Stop kancaları (python -I -B -X utf8)
+│       ├── agents/                            # Native swarm rolleri (@planner, @implementer, @verifier)
 │       ├── rules/
 │       │   └── AGENTS.md                      # Özlü Zero-Trust otonom çalışma anayasası (<120 satır, <24 KB)
 │       ├── hooks/
@@ -33,12 +35,14 @@ autonomous-agent-system/
 │           ├── self-verification-gate/        # Kanıt-temelli doğrulama (PASS / FAIL / INCONCLUSIVE)
 │           ├── security-review-gate/          # Bağımlılık/skill/MCP öncesi Zero-Trust tarama + Unicode denetçi scripti
 │           └── context-compaction-state/      # Context rot önleme ve dosya tabanlı kalıcı durum yönetimi
+├── scripts/
+│   └── bootstrap_project.py                   # Sıfır bağımlılıklı tek-komut hedef proje kurulum scripti
 ├── templates/
 │   ├── project-bootstrap/                     # Hedef projeye kopyalanabilir .agents/ ve .agent-state/ başlangıç şablonları
 │   ├── universal/                             # Claude Code, Cursor, Codex ve güvenli MCP adaptör şablonları
 │   └── sandbox/                               # İsteğe bağlı DevContainer ve Windows + WSL2 sertleştirme şablonları
 ├── tools/
-│   └── mission-control/                       # Sıfır bağımlılıklı, salt-okunur yerel Canlı Ajan Takip Paneli (127.0.0.1)
+│   └── mission-control/                       # Sıfır bağımlılıklı yerel Canlı Ajan Takip Paneli (127.0.0.1) + opsiyonel studio_addon.py
 └── tests/                                     # Otomatik güvenlik, kaçış simülasyonu, devre kesici ve depo bütünlük testleri
     ├── test_pre_tool_guard.py
     ├── test_loop_circuit_breaker.py
@@ -52,14 +56,14 @@ autonomous-agent-system/
 
 ```mermaid
 flowchart LR
-    User["Kullanici / Hedef"] --> Plan["Planlama ve Durum Dosyasi (.agent-state/task_state.json)"]
+    User["Kullanici / Hedef"] --> Plan["@planner + Durum Dosyasi (.agent-state/task_state.json)"]
     Plan --> Guard["PreToolUse Hook (pre_tool_guard.py - Fail-Closed)"]
-    Guard -->|"ALLOW"| Exec["Tek Yazar (Single-Threaded Writer) / Salt-Okunur Alt-Ajanlar"]
+    Guard -->|"ALLOW"| Exec["@implementer (Tek Yazar) / @verifier & Salt-Okunur Alt-Ajanlar"]
     Guard -->|"FORCE_ASK"| Approval["Insan Onayi (HITL)"]
     Guard -->|"DENY"| Block["Sert Engel + Guvenlik Gunlugu"]
-    Exec --> Audit["PostToolUse Hook (post_tool_audit.py - Redaction + Kanit)"]
+    Exec --> Audit["PostToolUse Hook (post_tool_audit.py - Redaction + treeFingerprint Kanit)"]
     Audit --> Breaker["PreInvocation / Stop Devre Kesici (loop_circuit_breaker.py)"]
-    Breaker -->|"Kanitli PASS"| Done["Temiz Git Commit ve Teslim"]
+    Breaker -->|"Kanitli PASS (exit 0)"| Done["Temiz Git Commit ve Teslim"]
     Breaker -->|"Limit / Hata / INCONCLUSIVE"| Escalate["Insana Eskalasyon"]
 ```
 
@@ -74,10 +78,14 @@ flowchart LR
 
 1. **Otomatik Güvenlik ve Bütünlük Testlerini Çalıştırın (sıfır dış bağımlılık, Python 3.11+):**
    ```powershell
-   python -m unittest discover -s tests -v
+   python -I -B -X utf8 -m unittest discover -s tests -v
    ```
-2. **Raporu ve Denetim Defterini İnceleyin:**
+2. **Raporu, Denetim Defterini ve Etkileşimli Sunumu İnceleyin:**
+   - Etkileşimli mimari sunum (tarayıcıda doğrudan açılır): [docs/system-architecture-presentation.html](docs/system-architecture-presentation.html)
    - Detaylı bulgular ve topluluk vakaları: [docs/research-report.md](docs/research-report.md)
    - 46 adayın denetim tablosu ve reddedilen 22 bileşen: [docs/security-audit-ledger.md](docs/security-audit-ledger.md)
-3. **Herhangi Bir Projenize Kurun:**
-   - Adım adım Antigravity, Claude Code, Cursor ve WSL2 kurulum talimatları: [docs/setup-guide.md](docs/setup-guide.md)
+3. **Herhangi Bir Projenize Tek Komutla Kurun:**
+   ```powershell
+   python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE_YOLU>
+   ```
+   - Adım adım Antigravity, Claude Code, Cursor, Codex ve WSL2/DevContainer kurulum talimatları: [docs/setup-guide.md](docs/setup-guide.md)

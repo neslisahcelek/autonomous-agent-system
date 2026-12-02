@@ -31,9 +31,20 @@ Never manufacture a green run by:
 ## Mandatory Pre-Completion Checklist
 
 1. **Diff Inspection:** Run `git status` and `git diff` to verify only intended files were changed and zero secrets, debug dumps, or temporary artifacts remain.
-2. **Negative Control (When Fixing Bugs):** Confirm the new regression test actually fails without the fix (or reproduces the failure path) before confirming it passes with the fix.
-3. **Adversarial Review (For Medium/High-Risk Changes):** For security logic, parsers, auth, or multi-file refactors, spawn a fresh-context **read-only** verifier subagent whose explicit goal is to break the implementation and find counterexamples.
-4. **Three-Way Verdict:**
+2. **Path, Line & Honesty Check:** Verify every cited claim has a real repo-relative `path:line` (1-based). Mark anything not executed as `"not measured"`—never reply `"looks good"` or invent metrics.
+3. **Measure-Before-Fix (Stubborn / Latency Bugs):** For performance regressions or environment-specific bugs, time/measure each stage first, tabulate the measured share of the delay, and confirm the dominant bottleneck before editing code.
+4. **Tool & Browser Context Hygiene:** Close or reset isolated browser/tool contexts after verification runs so long multi-turn loops do not accumulate leaked RAM or stale handles.
+5. **Negative Control (When Fixing Bugs):** Confirm the new regression test actually fails without the fix (or reproduces the failure path) before confirming it passes with the fix.
+6. **Adversarial Review (For Medium/High-Risk Changes):** For security logic, parsers, auth, or multi-file refactors, spawn a fresh-context **read-only** verifier subagent (preferring a different model when available) whose explicit goal is to break the implementation and find counterexamples.
+7. **Three-Way Verdict:**
    - **`PASS`:** All required deterministic checks ran fresh at current `HEAD` and exited `0`.
    - **`FAIL`:** One or more checks exited non-zero; include reproduced trace and enter bounded root-cause repair (max 3 attempts before strategy switch/escalation).
    - **`INCONCLUSIVE`:** Required test environment/dependency is unavailable or checks could not run; halt and inform the human operator explicitly—NEVER downgrade `INCONCLUSIVE` to `PASS`.
+
+## Error Recovery
+
+| Failure / Symptom | Concrete Recovery Action |
+| :--- | :--- |
+| Verification command exits non-zero (`FAIL`) | Capture exact failing test/file/line, inspect the unit under test, apply a minimal fix, and re-run the full verification command fresh. |
+| Test environment, emulator, or binary missing (`INCONCLUSIVE`) | Do not mock away the missing check to fake a `PASS`; record the missing prerequisite and escalate to the human operator. |
+| Diff contains unintended files or leftover debug artifacts | Run `git status --short` and `git diff`, revert out-of-scope changes cleanly, and re-run verification at the updated tree. |

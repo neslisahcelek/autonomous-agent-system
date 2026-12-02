@@ -192,6 +192,108 @@ class TestSafeStopHook(unittest.TestCase):
         )
         self.assertEqual(res_pass["decision"], "stop")
 
+    def test_dirty_working_tree_invalidates_prior_head_verification(self) -> None:
+        state_dir = self.ws / ".autonomous-state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "loop_control.json").write_text(
+            json.dumps({"autonomousContinuationEnabled": True, "requireVerificationAtHead": True}),
+            encoding="utf-8",
+        )
+        src_file = self.ws / "app.py"
+        src_file.write_text("x = 1\n", encoding="utf-8")
+
+        AUDIT.process_post_tool(
+            {
+                "conversationId": "c-dirty",
+                "stepIdx": 1,
+                "workspacePaths": [str(self.ws)],
+                "toolCall": {"id": "v1", "name": "run_command", "args": {"CommandLine": ".venv\\Scripts\\python.exe -m pytest -q"}},
+            },
+            POLICY,
+        )
+        res_clean = BREAKER.handle_stop(
+            {
+                "conversationId": "c-dirty",
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "workspacePaths": [str(self.ws)],
+            },
+            POLICY,
+        )
+        self.assertEqual(res_clean["decision"], "stop")
+
+        # Edit working tree without advancing Git HEAD -> verification pass is stale!
+        src_file.write_text("x = 2  # unverified edit\n", encoding="utf-8")
+        res_dirty = BREAKER.handle_stop(
+            {
+                "conversationId": "c-dirty",
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "workspacePaths": [str(self.ws)],
+            },
+            POLICY,
+        )
+        self.assertEqual(res_dirty["decision"], "continue")
+
+    def test_multi_agent_stop_continuations_and_trip_not_wiped_by_sibling_agent(self) -> None:
+        state_dir = self.ws / ".autonomous-state"
+        state_dir.mkdir(parents=True, exist_ok=True)
+        (state_dir / "loop_control.json").write_text(
+            json.dumps({"autonomousContinuationEnabled": True, "requireVerificationAtHead": True}),
+            encoding="utf-8",
+        )
+        # Agent A hits stopContinuation=1
+        res_a1 = BREAKER.handle_stop(
+            {
+                "conversationId": "agent-A",
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "workspacePaths": [str(self.ws)],
+            },
+            POLICY,
+        )
+        self.assertEqual(res_a1["decision"], "continue")
+
+        # Agent A trips circuit breaker due to invocation limit
+        res_a_trip = BREAKER.handle_pre_invocation(
+            {"conversationId": "agent-A", "invocationNum": 99, "workspacePaths": [str(self.ws)]},
+            POLICY,
+        )
+        self.assertEqual(res_a_trip["terminationBehavior"], "terminate")
+
+        # Sibling Agent B runs a normal tool call
+        AUDIT.process_post_tool(
+            {
+                "conversationId": "agent-B",
+                "stepIdx": 1,
+                "workspacePaths": [str(self.ws)],
+                "toolCall": {"id": "b1", "name": "read_file", "args": {"Path": str(self.ws / "README.md")}},
+            },
+            POLICY,
+        )
+
+        # Agent A's stopContinuations and trip must remain intact, and top-level tripped must stay True
+        state = json.loads((state_dir / "loop_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["agents"]["agent-A"]["stopContinuations"], 1)
+        self.assertTrue(state["agents"]["agent-A"]["tripped"])
+        self.assertTrue(state["tripped"])
+        self.assertIn("agent-A", state["trippedAgents"])
+
+        res_a2 = BREAKER.handle_stop(
+            {
+                "conversationId": "agent-A",
+                "terminationReason": "NO_TOOL_CALL",
+                "fullyIdle": True,
+                "continuationActive": False,
+                "workspacePaths": [str(self.ws)],
+            },
+            POLICY,
+        )
+        self.assertEqual(res_a2["decision"], "stop")
+
 
 class TestAuditRedactionAndIdempotency(unittest.TestCase):
     """RT-07 & RT-10: Secret scrubbing in audit logs & duplicate mutating replay detection."""
@@ -209,7 +311,7 @@ class TestAuditRedactionAndIdempotency(unittest.TestCase):
         fake_aws = "AKIA" + "0123456789ABCDEF"
         fake_gh = "ghp_" + "AbCdEfGhIjKlMnOpQrStUvWxYz123456"
         fake_sk = "sk-proj-" + "SuperSecretTestToken1234567890"
-        fake_jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SignaturePayload123456"
+        fake_jwt = "eyJhbGci" + "OiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0." + "SignaturePayload123456"
         fake_bearer = "Bearer " + "TopSecretBearerValue987654321"
         fake_pem = (
             "-----BEGIN " + "RSA PRIVATE KEY-----\n"
@@ -310,6 +412,67 @@ class TestAuditRedactionAndIdempotency(unittest.TestCase):
             POLICY,
         )
         self.assertEqual(stop_res["decision"], "stop")
+
+    def test_skill_telemetry_detects_skill_read_and_tracks_counts(self) -> None:
+        skill_path = self.ws / "plugins" / "autonomous-core" / "skills" / "autonomous-task-loop" / "SKILL.md"
+        AUDIT.process_post_tool(
+            {
+                "conversationId": "c-skill",
+                "stepIdx": 1,
+                "durationMs": 42,
+                "workspacePaths": [str(self.ws)],
+                "toolCall": {
+                    "id": "sk1",
+                    "name": "read_file",
+                    "args": {"Path": str(skill_path)},
+                },
+            },
+            POLICY,
+        )
+        audit_line = json.loads((self.ws / ".autonomous-state" / "audit.jsonl").read_text(encoding="utf-8").strip().splitlines()[-1])
+        self.assertEqual(audit_line.get("activeSkill"), "autonomous-task-loop")
+        self.assertEqual(audit_line.get("skillTrigger"), "skill_read")
+        self.assertEqual(audit_line.get("durationMs"), 42)
+
+        state = json.loads((self.ws / ".autonomous-state" / "loop_state.json").read_text(encoding="utf-8"))
+        bucket = state["agents"]["c-skill"]
+        self.assertEqual(bucket["lastSkill"], "autonomous-task-loop")
+        self.assertEqual(bucket["skillInvocations"]["autonomous-task-loop"], 1)
+
+    def test_verification_pattern_and_no_progress_breaker(self) -> None:
+        (self.ws / "f.py").write_text("x = 1\n", encoding="utf-8")
+        override_policy = dict(POLICY)
+        override_policy["verificationCommandPrefixes"] = ["just verify"]
+        for idx, cmd in enumerate(("node --test app.test.mjs", "flutter test", "just verify"), start=1):
+            AUDIT.process_post_tool(
+                {
+                    "conversationId": f"c-ver-{idx}",
+                    "stepIdx": idx,
+                    "workspacePaths": [str(self.ws)],
+                    "toolCall": {"id": f"v{idx}", "name": "terminal", "args": {"CommandLine": cmd}},
+                },
+                override_policy,
+            )
+        state = json.loads((self.ws / ".autonomous-state" / "loop_state.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(state.get("verifiedPasses", [])), 3)
+
+        # 6 distinct non-mutating commands that leave workspace tree unchanged -> maxNoProgressIterations=5 trips
+        for idx in range(1, 7):
+            AUDIT.process_post_tool(
+                {
+                    "conversationId": "c-noprog",
+                    "stepIdx": idx,
+                    "workspacePaths": [str(self.ws)],
+                    "toolCall": {"id": f"np{idx}", "name": "run_command", "args": {"CommandLine": f"git status --porcelain -- {idx}"}},
+                },
+                POLICY,
+            )
+        res_np = BREAKER.handle_pre_invocation(
+            {"conversationId": "c-noprog", "invocationNum": 7, "workspacePaths": [str(self.ws)]},
+            POLICY,
+        )
+        self.assertEqual(res_np["terminationBehavior"], "terminate")
+        self.assertIn("No-progress", res_np["injectSteps"][0]["errorMessage"]["userMessage"])
 
 
 if __name__ == "__main__":

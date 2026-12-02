@@ -206,7 +206,8 @@ flowchart TD
 ### Temel Tasarım Kararları
 1. **İzole Hook Çalıştırma (`python -I -B -X utf8`):** Hedef repoda kötü niyetli `json.py`, `sitecustomize.py` veya `PYTHONPATH` bulunsa bile hook süreci etkilenmez; Windows `cp1252` kodlama çökmeleri engellenir.
 2. **Catch-All (`*`) Matcher + Fail-Closed:** Bilinmeyen araç adları, yeni MCP araçları, bozuk JSON veya eksik politika dosyası sessizce geçilmez — ya `deny` ya `force_ask` ile durdurulur.
-3. **Kod İçi Değişmez Öz-Koruma:** `pre_tool_guard.py` içindeki sabit `PROTECTED_WRITE_PATHS` listesi, `policy.json` değiştirilse bile ajanın kendi hook'larını, kurallarını, `.git/hooks` dizinini veya `.autonomous-state` verisini değiştirmesini kesin `deny` ile engeller.
+3. **Kod İçi Değişmez Öz-Koruma:** `pre_tool_guard.py` içindeki sabit `PROTECTED_EXACT_FILENAMES` / `PROTECTED_DIR_PREFIXES` / `PROTECTED_GIT_SUBPATHS` korumaları, `policy.json` değiştirilse bile ajanın kendi hook'larını, kurallarını, `.git/hooks` dizinini veya `.autonomous-state` verisini değiştirmesini kesin `deny` ile engeller.
+4. **Orchestrator + Cross-Model Verifier (Swarm & ADK 2.0 Desenleri):** Google'ın Gemini 4 Neon Orchestrator/Hydrogen worker harness bulguları (`12.8% -> 39.0%` SWE-sweep farkı), `elephant-goldfish-model` (taze bağlamda doğrulama) ve ADK 2.0 `Workflow` + `JoinNode` fan-out/verify akışı `plugins/autonomous-core/agents/` (`@planner`, `@implementer`, `@verifier`) üzerinden Zero-Trust kurallarımızla birleştirilmiştir.
 4. **Windows + Python 3.11 Özel Sertleştirme:** `os.lstat` + `FILE_ATTRIBUTE_REPARSE_POINT` kontrolüyle NTFS junction körlüğü kapatılır; `os.stat` öncesinde UNC (`\\`), ADS (`::$DATA`), cihaz adları (`CON`/`NUL`), 8.3 kısa adlar ve görünmez Unicode karakterleri reddedilir.
 5. **5 Modüler, Proje-Bağımsız Skill (İngilizce):** `autonomous-task-loop`, `multi-agent-handoff`, `self-verification-gate`, `security-review-gate` (yerleşik `unicode_audit.py` tarayıcısı ile) ve `context-compaction-state`.
 

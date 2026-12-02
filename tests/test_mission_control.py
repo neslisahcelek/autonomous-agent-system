@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -431,13 +432,14 @@ class TestMissionControlServer(unittest.TestCase):
                 srv.server_close()
                 srv_thread.join(timeout=2)
 
-            # 3. Staging approval endpoint (POST /api/staging/approve)
+            # 3. Staging approval endpoint (POST /api/staging/approve) requires studio_enabled=True
             pub_srv = MC.MissionControlServer(
                 ("127.0.0.1", 0),
                 project_registry=MC.resolve_project_registry(config_path=str(cfg_file)),
                 projects_config_path=str(cfg_file),
                 control_enabled=True,
                 staging_media_enabled=True,
+                studio_enabled=True,
             )
             pub_thread = threading.Thread(target=pub_srv.serve_forever, daemon=True)
             pub_thread.start()
@@ -495,6 +497,502 @@ class TestMissionControlServer(unittest.TestCase):
                 pub_srv.shutdown()
                 pub_srv.server_close()
                 pub_thread.join(timeout=2)
+
+    def test_runtime_telemetry_extracts_focus_steps_tasks_subagents_and_redacts_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as beta_dir_raw, tempfile.TemporaryDirectory() as brain_dir_raw:
+            beta_dir = Path(beta_dir_raw)
+            brain_dir = Path(brain_dir_raw)
+            parent_id = "11111111-2222-3333-4444-555555555555"
+            sub_id = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+
+            parent_dir = brain_dir / parent_id
+            (parent_dir / ".system_generated" / "logs").mkdir(parents=True)
+            (parent_dir / ".system_generated" / "tasks").mkdir(parents=True)
+            (parent_dir / ".system_generated" / "subagents").mkdir(parents=True)
+
+            (parent_dir / ".system_generated" / "tasks" / "task-12.log").write_text(
+                f"Rendering frame 42\nTOKEN={self.fake_secret}\nDone stage 1\n",
+                encoding="utf-8",
+            )
+            (parent_dir / ".system_generated" / "subagents" / f"{sub_id}.json").write_text(
+                json.dumps(
+                    {
+                        "conversationId": sub_id,
+                        "subagentDescriptor": {"typeName": "browser", "role": "Mobile UI Verifier"},
+                        "state": "SUBAGENT_STATE_ALIVE",
+                        "spawnStepIndex": 5,
+                        "workspaceUris": [self.project.as_uri()],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            now_iso = MC.COMMON.utc_now_iso()
+            transcript_lines = [
+                {
+                    "step_index": 0,
+                    "type": "USER_INPUT",
+                    "status": "DONE",
+                    "created_at": now_iso,
+                    "content": f"<USER_REQUEST>\nFix build in {self.project} with {self.fake_secret}\n</USER_REQUEST>",
+                },
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": now_iso,
+                    "model": "gemini-4-hydrogen-xhigh",
+                    "content": "Updating render pipeline and launching verification.",
+                    "tool_calls": [
+                        {"name": "update_focus", "args": {"focus": json.dumps("Rendering video pipeline")}},
+                        {
+                            "name": "update_steps",
+                            "args": {
+                                "steps": json.dumps(
+                                    [
+                                        {"title": "Patch config", "status": "done"},
+                                        {"title": "Render output", "status": "in_progress"},
+                                    ]
+                                )
+                            },
+                        },
+                        {
+                            "name": "edit_file",
+                            "args": {"Path": json.dumps(str(self.project / "pipeline" / "build.py"))},
+                        },
+                    ],
+                },
+                {
+                    "step_index": 2,
+                    "type": "GENERIC",
+                    "status": "RUNNING",
+                    "created_at": now_iso,
+                    "content": (
+                        f"Tool is running as a background task with task id: {parent_id}/task-12\n"
+                        f"Task Description: python build.py --token {self.fake_secret}\n"
+                        "Task logs are available at: task-12.log\n"
+                    ),
+                },
+            ]
+            (parent_dir / ".system_generated" / "logs" / "transcript.jsonl").write_text(
+                "\n".join(json.dumps(line) for line in transcript_lines) + "\n",
+                encoding="utf-8",
+            )
+
+            sub_dir = brain_dir / sub_id
+            (sub_dir / ".system_generated" / "logs").mkdir(parents=True)
+            sub_lines = [
+                {
+                    "step_index": 0,
+                    "type": "SYSTEM_MESSAGE",
+                    "status": "DONE",
+                    "created_at": now_iso,
+                    "content": "Subagent started",
+                },
+                {
+                    "step_index": 1,
+                    "type": "PLANNER_RESPONSE",
+                    "status": "DONE",
+                    "created_at": now_iso,
+                    "model": "gemini-4-neon-medium",
+                    "content": "Inspecting mobile layout.",
+                    "tool_calls": [
+                        {"name": "update_focus", "args": {"focus": json.dumps("Checking mobile card CSS")}},
+                    ],
+                },
+            ]
+            (sub_dir / ".system_generated" / "logs" / "transcript.jsonl").write_text(
+                "\n".join(json.dumps(line) for line in sub_lines) + "\n",
+                encoding="utf-8",
+            )
+
+            registry = MC.resolve_project_registry([f"Alpha={self.project}", f"Beta={beta_dir}"])
+            rt_srv = MC.MissionControlServer(
+                ("127.0.0.1", 0),
+                project_registry=registry,
+                brain_dir=brain_dir,
+            )
+            rt_thread = threading.Thread(target=rt_srv.serve_forever, daemon=True)
+            rt_thread.start()
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", rt_srv.server_port, timeout=3)
+                conn.request("GET", "/api/snapshot?project=alpha")
+                raw_alpha = conn.getresponse().read().decode("utf-8")
+                conn.close()
+                self.assertNotIn(self.fake_secret, raw_alpha)
+                snap_alpha = json.loads(raw_alpha)
+
+                self.assertTrue(snap_alpha["runtimeTelemetryEnabled"])
+                self.assertEqual(len(snap_alpha["agents"]), 1)
+                ag = snap_alpha["agents"][0]
+                self.assertEqual(ag["conversationId"], parent_id)
+                self.assertEqual(ag["status"], "active")
+                self.assertEqual(ag["currentFocus"], "Rendering video pipeline")
+                self.assertEqual(len(ag["steps"]), 2)
+                self.assertEqual(ag["steps"][1]["status"], "in_progress")
+                self.assertEqual(len(ag["activeTasks"]), 1)
+                self.assertEqual(ag["activeTasks"][0]["taskId"], "task-12")
+                self.assertIn("[REDACTED:", ag["activeTasks"][0]["logTail"])
+                self.assertEqual(len(ag["subagents"]), 1)
+                self.assertEqual(ag["subagents"][0]["role"], "Mobile UI Verifier")
+                self.assertEqual(ag["subagents"][0]["currentFocus"], "Checking mobile card CSS")
+
+                # Switching to Beta tab shows Alpha's active agent in otherActiveAgents
+                conn = http.client.HTTPConnection("127.0.0.1", rt_srv.server_port, timeout=3)
+                conn.request("GET", "/api/snapshot?project=beta")
+                snap_beta = json.loads(conn.getresponse().read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(len(snap_beta["agents"]), 0)
+                self.assertEqual(len(snap_beta["otherActiveAgents"]), 1)
+                self.assertEqual(snap_beta["otherActiveAgents"][0]["matchedProjectId"], "alpha")
+                self.assertEqual(snap_beta["otherActiveAgents"][0]["matchedProjectName"], "Alpha")
+            finally:
+                rt_srv.shutdown()
+                rt_srv.server_close()
+                rt_thread.join(timeout=2)
+
+    def test_papercuts_are_surfaced_and_secret_redacted(self) -> None:
+        pc_path = self.project / ".agent-state" / "papercuts.jsonl"
+        pc_path.write_text(
+            json.dumps(
+                {
+                    "timestamp": "2026-11-25T10:00:00Z",
+                    "skill": "autonomous-task-loop",
+                    "symptom": f"Flag mismatch with token {self.fake_secret}",
+                    "tried": "python script.py --old-flag",
+                    "expected": "Flag accepted",
+                    "actual": "Exited 2",
+                    "suggested_fix": "Use --new-flag in skill doc",
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        conn.request("GET", "/api/snapshot", headers={"Sec-Fetch-Site": "same-origin"})
+        raw = conn.getresponse().read().decode("utf-8")
+        conn.close()
+
+        self.assertNotIn(self.fake_secret, raw)
+        data = json.loads(raw)
+        self.assertEqual(len(data["papercuts"]), 1)
+        self.assertEqual(data["papercuts"][0]["skill"], "autonomous-task-loop")
+        self.assertIn("[REDACTED:", data["papercuts"][0]["symptom"])
+
+    def _setup_studio_project(self) -> Path:
+        (self.project / "pipeline").mkdir(exist_ok=True)
+        (self.project / "pipeline" / "build_progression_episode.py").write_text("# stub builder\n", encoding="utf-8")
+        (self.project / "scripts").mkdir(exist_ok=True)
+        (self.project / "scripts" / "vp01_demo.json").write_text(
+            json.dumps({"title": "Demo Episode", "scenes": [{"id": "s1"}]}),
+            encoding="utf-8",
+        )
+        (self.project / ".venv-clone" / "Scripts").mkdir(parents=True, exist_ok=True)
+        (self.project / ".venv-clone" / "Scripts" / "python.exe").write_bytes(b"stub")
+        return self.project
+
+    def test_studio_snapshot_discovery_and_non_studio_hiding(self) -> None:
+        # Non-studio project hides studio section even when studio_enabled=True
+        st_srv = MC.MissionControlServer(("127.0.0.1", 0), self.project, studio_enabled=True)
+        st_thread = threading.Thread(target=st_srv.serve_forever, daemon=True)
+        st_thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", st_srv.server_port, timeout=3)
+            conn.request("GET", "/api/snapshot", headers={"Sec-Fetch-Site": "same-origin"})
+            non_studio = json.loads(conn.getresponse().read().decode("utf-8"))
+            conn.close()
+            self.assertFalse(non_studio["studio"]["available"])
+
+            # Studio project exposes scripts + venvClone status when studio_enabled=True
+            self._setup_studio_project()
+            conn = http.client.HTTPConnection("127.0.0.1", st_srv.server_port, timeout=3)
+            conn.request("GET", "/api/snapshot", headers={"Sec-Fetch-Site": "same-origin"})
+            studio_snap = json.loads(conn.getresponse().read().decode("utf-8"))
+            conn.close()
+            self.assertTrue(studio_snap["studio"]["available"])
+            self.assertEqual(len(studio_snap["studio"]["scripts"]), 1)
+            self.assertEqual(studio_snap["studio"]["scripts"][0]["id"], "vp01_demo.json")
+            self.assertEqual(studio_snap["studio"]["scripts"][0]["sceneCount"], 1)
+            self.assertTrue(studio_snap["studio"]["voiceClone"]["venvReady"])
+        finally:
+            st_srv.shutdown()
+            st_srv.server_close()
+            st_thread.join(timeout=2)
+
+    def test_control_enabled_without_studio_rejects_studio_and_staging_mutations(self) -> None:
+        self._setup_studio_project()
+        ctl_only_srv = MC.MissionControlServer(
+            ("127.0.0.1", 0),
+            self.project,
+            control_enabled=True,
+            studio_enabled=False,
+        )
+        ctl_only_thread = threading.Thread(target=ctl_only_srv.serve_forever, daemon=True)
+        ctl_only_thread.start()
+        try:
+            # Emergency stop works when control_enabled=True
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_only_srv.server_port, timeout=3)
+            conn.request(
+                "POST",
+                "/api/emergency-stop",
+                body=json.dumps({"projectId": ctl_only_srv.default_project_id, "reason": "Test"}),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Mission-Control-Action": "1",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            r_stop = conn.getresponse()
+            r_stop.read()
+            conn.close()
+            self.assertEqual(r_stop.status, 200)
+
+            # Studio and staging mutations are rejected with 405 when studio_enabled=False
+            for route in (
+                "/api/studio/upload-voice?filename=voice.m4a",
+                "/api/studio/save-hf-token",
+                "/api/studio/generate",
+                "/api/staging/approve",
+            ):
+                conn = http.client.HTTPConnection("127.0.0.1", ctl_only_srv.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    route,
+                    body=b"{}",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Mission-Control-Action": "1",
+                        "Sec-Fetch-Site": "same-origin",
+                    },
+                )
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                self.assertEqual(resp.status, 405, f"Expected 405 for {route} when studio_enabled=False")
+        finally:
+            MC.COMMON.clear_emergency_stop(self.project)
+            ctl_only_srv.shutdown()
+            ctl_only_srv.server_close()
+            ctl_only_thread.join(timeout=2)
+
+    def test_studio_upload_voice_valid_and_security_guards(self) -> None:
+        self._setup_studio_project()
+
+        # 1. Read-only server rejects upload with 405
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=3)
+        conn.request(
+            "POST",
+            "/api/studio/upload-voice?filename=voice.m4a",
+            body=b"RIFF_AUDIO_BYTES",
+            headers={
+                "Content-Type": "audio/mp4",
+                "X-Mission-Control-Action": "1",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        r_ro = conn.getresponse()
+        r_ro.read()
+        conn.close()
+        self.assertEqual(r_ro.status, 405)
+
+        ctl_srv = MC.MissionControlServer(("127.0.0.1", 0), self.project, control_enabled=True, studio_enabled=True)
+        ctl_thread = threading.Thread(target=ctl_srv.serve_forever, daemon=True)
+        ctl_thread.start()
+        try:
+            # 2. Missing CSRF header -> 403
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+            conn.request(
+                "POST",
+                "/api/studio/upload-voice?filename=voice.m4a",
+                body=b"AUDIO",
+                headers={"Content-Type": "audio/mp4", "Sec-Fetch-Site": "same-origin"},
+            )
+            r_csrf = conn.getresponse()
+            r_csrf.read()
+            conn.close()
+            self.assertEqual(r_csrf.status, 403)
+
+            # 3. Bad Content-Type -> 415
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+            conn.request(
+                "POST",
+                "/api/studio/upload-voice?filename=voice.m4a",
+                body=b"AUDIO",
+                headers={
+                    "Content-Type": "text/plain",
+                    "X-Mission-Control-Action": "1",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            r_ctype = conn.getresponse()
+            r_ctype.read()
+            conn.close()
+            self.assertEqual(r_ctype.status, 415)
+
+            # 4. Path traversal / bad extension -> 400
+            for bad_name in ("../evil.wav", "payload.exe"):
+                conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    f"/api/studio/upload-voice?filename={bad_name}",
+                    body=b"AUDIO",
+                    headers={
+                        "Content-Type": "application/octet-stream",
+                        "X-Mission-Control-Action": "1",
+                        "Sec-Fetch-Site": "same-origin",
+                    },
+                )
+                r_bad = conn.getresponse()
+                r_bad.read()
+                conn.close()
+                self.assertEqual(r_bad.status, 400, f"Expected 400 for {bad_name}")
+
+            # 5. Valid upload -> 200 and appears in snapshot
+            payload = b"FAKE_M4A_DATA_12345"
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+            conn.request(
+                "POST",
+                "/api/studio/upload-voice?filename=My%20Voice.m4a",
+                body=payload,
+                headers={
+                    "Content-Type": "audio/mp4",
+                    "X-Mission-Control-Action": "1",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            r_ok = conn.getresponse()
+            ok_body = json.loads(r_ok.read().decode("utf-8"))
+            conn.close()
+            self.assertEqual(r_ok.status, 200)
+            self.assertEqual(ok_body["filename"], "My_Voice.m4a")
+            saved_file = self.project / "assets" / "voice_samples" / "My_Voice.m4a"
+            self.assertTrue(saved_file.is_file())
+            self.assertEqual(saved_file.read_bytes(), payload)
+
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+            conn.request("GET", "/api/snapshot", headers={"Sec-Fetch-Site": "same-origin"})
+            snap = json.loads(conn.getresponse().read().decode("utf-8"))
+            conn.close()
+            self.assertEqual(len(snap["studio"]["voiceSamples"]), 1)
+            self.assertEqual(snap["studio"]["voiceSamples"][0]["name"], "My_Voice.m4a")
+        finally:
+            ctl_srv.shutdown()
+            ctl_srv.server_close()
+            ctl_thread.join(timeout=2)
+
+    def test_studio_save_hf_token_preserves_env_and_never_leaks(self) -> None:
+        self._setup_studio_project()
+        (self.project / ".env").write_text("KEEP_VAR=hello_world\nHF_TOKEN=\n", encoding="utf-8")
+        synthetic_hf = "hf_" + "TestPlaceholderToken12345678"
+
+        ctl_srv = MC.MissionControlServer(("127.0.0.1", 0), self.project, control_enabled=True, studio_enabled=True)
+        ctl_thread = threading.Thread(target=ctl_srv.serve_forever, daemon=True)
+        ctl_thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+            conn.request(
+                "POST",
+                "/api/studio/save-hf-token",
+                body=json.dumps({"token": synthetic_hf}),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Mission-Control-Action": "1",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            resp = conn.getresponse()
+            raw_resp = resp.read().decode("utf-8")
+            conn.close()
+            self.assertEqual(resp.status, 200)
+            self.assertNotIn(synthetic_hf, raw_resp)
+            self.assertTrue(json.loads(raw_resp)["hfTokenSet"])
+
+            env_text = (self.project / ".env").read_text(encoding="utf-8")
+            self.assertIn("KEEP_VAR=hello_world", env_text)
+            self.assertIn(f"HF_TOKEN={synthetic_hf}", env_text)
+
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+            conn.request("GET", "/api/snapshot", headers={"Sec-Fetch-Site": "same-origin"})
+            raw_snap = conn.getresponse().read().decode("utf-8")
+            conn.close()
+            self.assertNotIn(synthetic_hf, raw_snap)
+            self.assertTrue(json.loads(raw_snap)["studio"]["voiceClone"]["hfTokenSet"])
+        finally:
+            ctl_srv.shutdown()
+            ctl_srv.server_close()
+            ctl_thread.join(timeout=2)
+
+    def test_studio_generate_validation_and_emergency_stop_conflict(self) -> None:
+        self._setup_studio_project()
+        (self.project / "assets" / "voice_samples").mkdir(parents=True, exist_ok=True)
+        (self.project / "assets" / "voice_samples" / "host.wav").write_bytes(b"RIFF")
+
+        ctl_srv = MC.MissionControlServer(("127.0.0.1", 0), self.project, control_enabled=True, studio_enabled=True)
+        ctl_thread = threading.Thread(target=ctl_srv.serve_forever, daemon=True)
+        ctl_thread.start()
+        try:
+            # 1. Path traversal in script -> 400
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+            conn.request(
+                "POST",
+                "/api/studio/generate",
+                body=json.dumps({"script": "../secret.json", "formats": "16:9"}),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Mission-Control-Action": "1",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            r_bad = conn.getresponse()
+            r_bad.read()
+            conn.close()
+            self.assertEqual(r_bad.status, 400)
+
+            # 2. Active emergency stop -> 409
+            MC.COMMON.write_emergency_stop(self.project, reason="Paused")
+            conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+            conn.request(
+                "POST",
+                "/api/studio/generate",
+                body=json.dumps({"script": "vp01_demo.json", "voiceSample": "host.wav", "formats": "16:9"}),
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Mission-Control-Action": "1",
+                    "Sec-Fetch-Site": "same-origin",
+                },
+            )
+            r_stop = conn.getresponse()
+            r_stop.read()
+            conn.close()
+            self.assertEqual(r_stop.status, 409)
+            MC.COMMON.clear_emergency_stop(self.project)
+
+            # 3. Valid start with mocked runner thread -> 202 Accepted
+            def _fake_runner(srv, pid, root, cmd):
+                srv.append_studio_job_log(pid, "V3_STAGED_SUCCESS: fake.mp4")
+                srv.finish_studio_job(pid, 0)
+
+            with mock.patch.object(MC, "_run_studio_job_thread", side_effect=_fake_runner):
+                conn = http.client.HTTPConnection("127.0.0.1", ctl_srv.server_port, timeout=3)
+                conn.request(
+                    "POST",
+                    "/api/studio/generate",
+                    body=json.dumps({"script": "vp01_demo.json", "voiceSample": "host.wav", "formats": "16:9"}),
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-Mission-Control-Action": "1",
+                        "Sec-Fetch-Site": "same-origin",
+                    },
+                )
+                r_ok = conn.getresponse()
+                body_ok = json.loads(r_ok.read().decode("utf-8"))
+                conn.close()
+                self.assertEqual(r_ok.status, 202)
+                self.assertTrue(body_ok["ok"])
+        finally:
+            ctl_srv.shutdown()
+            ctl_srv.server_close()
+            ctl_thread.join(timeout=2)
 
 
 if __name__ == "__main__":

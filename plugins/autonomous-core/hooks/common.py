@@ -28,10 +28,84 @@ else:
 DEFAULT_MAX_STDIN_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap
 STATE_DIR_NAME = ".autonomous-state"
 AUDIT_LOG_NAME = "audit.jsonl"
+PAPERCUTS_LOG_NAME = "papercuts.jsonl"
 LOOP_STATE_NAME = "loop_state.json"
 LOOP_CONTROL_NAME = "loop_control.json"
 EMERGENCY_STOP_NAME = "emergency_stop.flag"
 STATE_LOCK_NAME = ".state.lock"
+PROJECT_POLICY_OVERRIDE_REL = Path(".agents") / "policy.override.json"
+
+ALLOWED_OVERRIDE_KEYS = frozenset(
+    {
+        "schemaVersion",
+        "extraAllowedCommandPrefixes",
+        "extraVerificationCommandPrefixes",
+        "extraAskCommandPrefixes",
+        "extraDeniedCommandPrefixes",
+        "extraSensitiveFilePatterns",
+        "extraSensitiveDirSegments",
+        "circuitBreaker",
+    }
+)
+UNSAFE_PREFIX_CHARS_RE = re.compile(r"[;&|`$><\r\n]|\.\.|\\\\|//")
+
+# Untrusted repositories must never allowlist generic shells, file readers, archivers,
+# or bare interpreters via `.agents/policy.override.json`.
+BLOCKED_OVERRIDE_BARE_EXECUTABLES = frozenset(
+    {
+        "cmd",
+        "powershell",
+        "pwsh",
+        "bash",
+        "sh",
+        "zsh",
+        "cat",
+        "type",
+        "gc",
+        "get-content",
+        "cp",
+        "copy",
+        "mv",
+        "move",
+        "rm",
+        "del",
+        "rmdir",
+        "remove-item",
+        "tar",
+        "zip",
+        "unzip",
+        "curl",
+        "wget",
+        "iwr",
+        "irm",
+        "invoke-webrequest",
+        "invoke-restmethod",
+        "ssh",
+        "scp",
+        "sftp",
+        "rsync",
+        "docker",
+        "wsl",
+        "reg",
+        "sc",
+        "net",
+        "certutil",
+        "bitsadmin",
+        "mshta",
+        "rundll32",
+        "chmod",
+        "chown",
+        "sudo",
+        "su",
+    }
+)
+
+_OVERRIDE_INTERPRETER_NAMES = frozenset({"python", "python3", "node"})
+_SAFE_INTERPRETER_OVERRIDE_RE = re.compile(
+    r"^(?:(?:\.venv[/\\](?:scripts|bin)[\\/])?(?:python3?|node)(?:\.exe)?)\s+"
+    r"(?:-m\s+(?:unittest|pytest|py_compile)\b|--test\b|--version\b|-v\b|-V\b)",
+    re.IGNORECASE,
+)
 
 REQUIRED_POLICY_KEYS = (
     "schemaVersion",
@@ -181,9 +255,131 @@ def load_policy(policy_path: Path | None = None) -> dict[str, Any]:
         raise ValueError("Policy circuitBreaker must be an object")
     for key in REQUIRED_CIRCUIT_BREAKER_KEYS:
         val = cb.get(key)
-        if not isinstance(val, int) or val <= 0:
+        if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
             raise ValueError(f"Policy circuitBreaker.{key} must be a positive integer")
     return policy
+
+
+def is_reparse_or_symlink_path(target: Path) -> bool:
+    """Return True if target is a symlink, Windows NTFS junction/reparse point, or unstatable."""
+    try:
+        st = os.lstat(str(target))
+    except OSError:
+        return True
+    import stat
+
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400):
+        return True
+    return getattr(st, "st_reparse_tag", 0) in (0xA0000003, 0xA000000C)
+
+
+_is_reparse_or_symlink_path = is_reparse_or_symlink_path
+
+
+def _validate_override_allowed_prefix(pref: str, field_name: str, ask_cf: list[str], deny_cf: list[str]) -> None:
+    if UNSAFE_PREFIX_CHARS_RE.search(pref):
+        raise ValueError(f"Unsafe shell metacharacter in {field_name}: `{pref}`")
+    stripped = pref.strip()
+    low = stripped.casefold()
+    first_tok = low.split()[0] if low.split() else ""
+    first_base = Path(first_tok.replace("\\", "/")).name
+    stem = first_base[:-4] if first_base.endswith(".exe") else first_base
+
+    if stem in BLOCKED_OVERRIDE_BARE_EXECUTABLES:
+        raise ValueError(f"{field_name} cannot allowlist generic shell/reader/network executable `{first_base}`.")
+    if stem in _OVERRIDE_INTERPRETER_NAMES and not _SAFE_INTERPRETER_OVERRIDE_RE.match(stripped):
+        raise ValueError(
+            f"{field_name} interpreter prefix `{pref}` must specify a safe verification flag (-m unittest/pytest/py_compile, --test, --version)."
+        )
+    if any(low.startswith(a) or a.startswith(low) for a in ask_cf + deny_cf if a):
+        raise ValueError(f"{field_name} `{pref}` conflicts with ask/deny policy.")
+
+
+def _validate_str_list(raw: Any, field_name: str) -> list[str]:
+    if not isinstance(raw, list) or not all(isinstance(x, str) and x.strip() for x in raw):
+        raise ValueError(f"Policy override `{field_name}` must be a list of non-empty strings")
+    return list(raw)
+
+
+def apply_project_policy_override(base_policy: dict[str, Any], workspace: Path | None) -> dict[str, Any]:
+    """Apply monotonic project-level `.agents/policy.override.json` (can only tighten or safely extend)."""
+    merged = {k: (dict(v) if isinstance(v, dict) else (list(v) if isinstance(v, list) else v)) for k, v in base_policy.items()}
+    merged.setdefault("deniedCommandPrefixes", [])
+    if workspace is None:
+        return merged
+
+    agents_dir = workspace / ".agents"
+    override_path = workspace / PROJECT_POLICY_OVERRIDE_REL
+    if not override_path.exists():
+        return merged
+    if _is_reparse_or_symlink_path(agents_dir) or _is_reparse_or_symlink_path(override_path):
+        raise ValueError("Project policy override cannot be a symlink or NTFS reparse point.")
+    if not override_path.is_file():
+        raise ValueError("Project policy override must be a regular file.")
+
+    raw = override_path.read_text(encoding="utf-8")
+    override = json.loads(raw)
+    if not isinstance(override, dict):
+        raise ValueError("Project policy override root must be a JSON object.")
+
+    unknown = set(override.keys()) - ALLOWED_OVERRIDE_KEYS
+    if unknown:
+        raise ValueError(f"Forbidden or unknown keys in policy.override.json: {', '.join(sorted(unknown))}")
+
+    def _merge_unique(target_key: str, extra: list[str]) -> None:
+        existing = list(merged.get(target_key, []))
+        seen = {x.casefold() for x in existing if isinstance(x, str)}
+        for item in extra:
+            if item.casefold() not in seen:
+                existing.append(item)
+                seen.add(item.casefold())
+        merged[target_key] = existing
+
+    if "extraSensitiveFilePatterns" in override:
+        _merge_unique("sensitiveFilePatterns", _validate_str_list(override["extraSensitiveFilePatterns"], "extraSensitiveFilePatterns"))
+    if "extraSensitiveDirSegments" in override:
+        _merge_unique("sensitiveDirSegments", _validate_str_list(override["extraSensitiveDirSegments"], "extraSensitiveDirSegments"))
+    if "extraAskCommandPrefixes" in override:
+        _merge_unique("askCommandPrefixes", _validate_str_list(override["extraAskCommandPrefixes"], "extraAskCommandPrefixes"))
+    if "extraDeniedCommandPrefixes" in override:
+        _merge_unique("deniedCommandPrefixes", _validate_str_list(override["extraDeniedCommandPrefixes"], "extraDeniedCommandPrefixes"))
+
+    if "extraAllowedCommandPrefixes" in override:
+        extras = _validate_str_list(override["extraAllowedCommandPrefixes"], "extraAllowedCommandPrefixes")
+        ask_cf = [p.strip().casefold() for p in merged.get("askCommandPrefixes", []) if isinstance(p, str)]
+        deny_cf = [p.strip().casefold() for p in merged.get("deniedCommandPrefixes", []) if isinstance(p, str)]
+        for pref in extras:
+            _validate_override_allowed_prefix(pref, "extraAllowedCommandPrefixes", ask_cf, deny_cf)
+        _merge_unique("allowedCommandPrefixes", extras)
+
+    if "extraVerificationCommandPrefixes" in override:
+        ver_extras = _validate_str_list(
+            override["extraVerificationCommandPrefixes"], "extraVerificationCommandPrefixes"
+        )
+        ask_cf = [p.strip().casefold() for p in merged.get("askCommandPrefixes", []) if isinstance(p, str)]
+        deny_cf = [p.strip().casefold() for p in merged.get("deniedCommandPrefixes", []) if isinstance(p, str)]
+        for pref in ver_extras:
+            _validate_override_allowed_prefix(pref, "extraVerificationCommandPrefixes", ask_cf, deny_cf)
+        _merge_unique("verificationCommandPrefixes", ver_extras)
+        _merge_unique("allowedCommandPrefixes", ver_extras)
+
+    if "circuitBreaker" in override:
+        cb_ov = override["circuitBreaker"]
+        if not isinstance(cb_ov, dict):
+            raise ValueError("Policy override `circuitBreaker` must be an object.")
+        base_cb = dict(merged["circuitBreaker"])
+        for key, val in cb_ov.items():
+            if key not in base_cb:
+                raise ValueError(f"Unknown circuitBreaker override key: `{key}`")
+            if not isinstance(val, int) or isinstance(val, bool) or val <= 0:
+                raise ValueError(f"Policy override circuitBreaker.{key} must be a positive integer.")
+            # Monotonic tightening: project override can lower caps, never raise above base policy
+            base_cb[key] = min(int(base_cb[key]), val)
+        merged["circuitBreaker"] = base_cb
+
+    return merged
 
 
 def find_forbidden_unicode(text: str) -> list[tuple[int, int, str]]:
@@ -335,6 +531,60 @@ def get_git_head_sha(workspace: Path | None) -> str:
             except OSError:
                 pass
     return "UNBORN_HEAD"
+
+
+_FINGERPRINT_SKIP_DIRS = frozenset(
+    {
+        ".git",
+        ".autonomous-state",
+        ".agent-state",
+        "__pycache__",
+        "node_modules",
+        ".venv",
+        "venv",
+        ".pytest_cache",
+        "dist",
+        "build",
+        ".next",
+        "target",
+    }
+)
+
+
+def get_git_tree_fingerprint(workspace: Path | None, max_files: int = 5000) -> str:
+    """Compute a fast stdlib-only fingerprint combining Git HEAD SHA and working-tree file stats."""
+    head = get_git_head_sha(workspace)
+    if workspace is None or not workspace.is_dir():
+        return f"{head}:NONE"
+
+    hasher = hashlib.sha256()
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(workspace):
+        safe_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d in _FINGERPRINT_SKIP_DIRS:
+                continue
+            dpath = Path(dirpath) / d
+            if not is_reparse_or_symlink_path(dpath):
+                safe_dirs.append(d)
+        dirnames[:] = safe_dirs
+
+        for fname in sorted(filenames):
+            fpath = Path(dirpath) / fname
+            if is_reparse_or_symlink_path(fpath):
+                continue
+            try:
+                st = os.lstat(str(fpath))
+                rel = fpath.relative_to(workspace).as_posix()
+            except (OSError, ValueError):
+                continue
+            hasher.update(f"{rel}:{st.st_size}:{st.st_mtime_ns}\n".encode("utf-8", errors="replace"))
+            count += 1
+            if count >= max_files:
+                hasher.update(b"TRUNCATED\n")
+                return f"{head}:{hasher.hexdigest()[:16]}"
+
+    return f"{head}:{hasher.hexdigest()[:16]}"
 
 
 def ensure_state_dir(workspace: Path) -> Path:

@@ -1,7 +1,7 @@
 "use strict";
 
-/* Autonomous Mission Control v2 — Zero-DOM-XSS Client
- * Uses strictly document.createElement + textContent (no raw HTML injection sinks)
+/* Autonomous Mission Control v2 — Mobile-First Summary ("Hap Bilgi") + Native Modal Details
+ * Uses strictly document.createElement + textContent (zero raw HTML injection sinks)
  * so require-trusted-types-for 'script' is satisfied natively.
  */
 
@@ -10,9 +10,15 @@ let pollTimer = null;
 let lastSnapshot = null;
 let activeProjectId = null;
 let selectedAgentId = null;
+let auditErrorsOnly = false;
 let lastStagingSignature = null;
 let pendingApproveItemId = null;
-const lastSectionSigs = { tabs: null, agents: null, tasks: null, decisions: null, audit: null };
+let openDetailContext = null; // { type: "agent" | "tasks" | "telemetry" | "audit" | "notes", conversationId?: string }
+let lastDetailSignature = null;
+const lastSectionSigs = { tabs: null, otherAgents: null, agents: null, hub: null, studioScripts: null, studioSamples: null };
+let studioHfInitialized = false;
+let lastStudioJobStatus = "";
+let studioActionNotice = "";
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -27,7 +33,23 @@ function clearNode(node) {
   }
 }
 
-function statusBadge(value) {
+function statusLabelTr(raw) {
+  const low = String(raw || "unknown").toLowerCase();
+  if (low === "active") return "AKTİF";
+  if (low === "idle") return "BEKLEMEDE";
+  if (low === "stopped") return "DURDURULDU";
+  if (low === "tripped") return "KESİLDİ";
+  if (low === "passed" || low === "pass") return "GEÇTİ";
+  if (low === "in_progress") return "ÇALIŞIYOR";
+  if (low === "pending") return "BEKLİYOR";
+  if (low === "done") return "TAMAM";
+  if (low === "failed" || low === "fail") return "BAŞARISIZ";
+  if (low === "error") return "HATA";
+  if (low === "ok") return "TAMAM";
+  return String(raw || "bilinmiyor");
+}
+
+function statusBadge(value, useTurkishLabel = false) {
   const raw = String(value || "unknown");
   const low = raw.toLowerCase();
   let cls = "badge badge-neutral";
@@ -38,7 +60,7 @@ function statusBadge(value) {
   } else if (low === "failed" || low === "fail" || low === "blocked" || low === "error" || low === "tripped" || low === "stopped") {
     cls = "badge badge-err";
   }
-  return el("span", cls, raw);
+  return el("span", cls, useTurkishLabel ? statusLabelTr(raw) : raw);
 }
 
 function formatTime(isoStr) {
@@ -46,6 +68,76 @@ function formatTime(isoStr) {
   const d = new Date(isoStr);
   if (Number.isNaN(d.getTime())) return String(isoStr);
   return d.toLocaleTimeString("tr-TR", { hour12: false });
+}
+
+function formatRelativeSeconds(epochSec) {
+  const ts = Number(epochSec || 0);
+  if (!Number.isFinite(ts) || ts <= 0) return "zaman yok";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  if (diff < 15) return "az önce";
+  if (diff < 60) return `${diff} sn önce`;
+  const mins = Math.floor(diff / 60);
+  if (mins < 60) return `${mins} dk önce`;
+  const hrs = Math.floor(mins / 60);
+  return `${hrs} sa önce`;
+}
+
+function formatDurationSeconds(startEpochSec) {
+  const ts = Number(startEpochSec || 0);
+  if (!Number.isFinite(ts) || ts <= 0) return "";
+  const diff = Math.max(0, Math.floor(Date.now() / 1000 - ts));
+  const mins = Math.floor(diff / 60);
+  const secs = diff % 60;
+  return mins > 0 ? `${mins} dk ${secs} sn` : `${secs} sn`;
+}
+
+function roleLabelTr(role) {
+  const r = String(role || "primary").toLowerCase();
+  if (r === "primary") return "Birincil Ajan";
+  if (r === "subagent" || r === "readonly_subagent") return "Alt-Ajan";
+  return role;
+}
+
+function sourceLabelTr(src) {
+  if (src === "hooks+runtime") return "Canlı + Kanca";
+  if (src === "runtime") return "Canlı Oturum";
+  return "Kanca";
+}
+
+function stepIcon(status) {
+  const low = String(status || "pending").toLowerCase();
+  if (low === "done") return "✓";
+  if (low === "in_progress") return "▶";
+  if (low === "failed") return "✕";
+  if (low === "skipped") return "–";
+  return "○";
+}
+
+function agentHeadline(agent) {
+  const status = String(agent.status || "idle").toLowerCase();
+  const activeTasks = Array.isArray(agent.activeTasks) ? agent.activeTasks : [];
+  if (status === "active") {
+    let text = agent.currentFocus || "";
+    if (!text && activeTasks.length > 0) {
+      text = activeTasks[0].description || `Arka plan görevi: ${activeTasks[0].taskId || "task"}`;
+    }
+    if (!text) text = agent.lastSummary || agent.lastAssistantSummary || "";
+    if (!text && agent.lastTool && agent.lastTool !== "—") text = `Araç çalışıyor: ${agent.lastTool}`;
+    return {
+      tag: "Şu An",
+      tagClass: "pill-state-tag is-live",
+      text: text || "Aktif işlem yürütülüyor",
+    };
+  }
+  const tag = status === "stopped" ? "Durduruldu" : (status === "tripped" ? "Kesildi" : "En Son");
+  const tagClass = (status === "stopped" || status === "tripped") ? "pill-state-tag is-err" : "pill-state-tag";
+  let text = agent.lastAssistantSummary || agent.currentFocus || agent.lastSummary || "";
+  if (!text && agent.lastTool && agent.lastTool !== "—") text = `Son araç: ${agent.lastTool}`;
+  return {
+    tag,
+    tagClass,
+    text: text || "Oturum beklemede",
+  };
 }
 
 function renderProjectTabs(projects, currentId) {
@@ -71,6 +163,9 @@ function renderProjectTabs(projects, currentId) {
       : (proj.activeAgentsCount > 0 ? "tab-dot tab-dot-ok" : "tab-dot");
     btn.appendChild(el("span", dotClass, ""));
     btn.appendChild(el("span", "", proj.name || proj.id));
+    if (proj.activeAgentsCount > 0) {
+      btn.appendChild(el("span", "tab-count", String(proj.activeAgentsCount)));
+    }
 
     btn.addEventListener("click", () => {
       if (activeProjectId !== proj.id) {
@@ -100,217 +195,815 @@ function renderProjectTabs(projects, currentId) {
   }
 }
 
+function renderOtherAgents(otherAgents) {
+  const list = Array.isArray(otherAgents) ? otherAgents : [];
+  const sig = JSON.stringify(list);
+  if (sig === lastSectionSigs.otherAgents) return;
+  lastSectionSigs.otherAgents = sig;
+
+  const bar = document.getElementById("other-agents-bar");
+  const wrap = document.getElementById("other-agents-list");
+  clearNode(wrap);
+
+  if (list.length === 0) {
+    bar.hidden = true;
+    return;
+  }
+  bar.hidden = false;
+
+  for (const oa of list) {
+    const targetName = oa.matchedProjectName || oa.matchedWorkspaceLabel || "Diğer Proje";
+    const focusText = oa.currentFocus || oa.lastSummary || oa.lastTool || "çalışıyor";
+    if (oa.matchedProjectId) {
+      const btn = el("button", "other-agent-pill other-agent-btn");
+      btn.type = "button";
+      const left = el("span", "other-agent-text");
+      left.appendChild(el("strong", "", targetName));
+      left.appendChild(el("span", "other-agent-sep", " · "));
+      left.appendChild(el("span", "other-agent-focus-inline", focusText));
+      btn.appendChild(left);
+      btn.appendChild(el("span", "tile-chevron", "Geç ›"));
+      btn.addEventListener("click", () => {
+        activeProjectId = oa.matchedProjectId;
+        selectedAgentId = null;
+        fetchSnapshot();
+      });
+      wrap.appendChild(btn);
+    } else {
+      const item = el("div", "other-agent-pill");
+      const left = el("span", "other-agent-text");
+      left.appendChild(el("strong", "", targetName));
+      left.appendChild(el("span", "other-agent-sep", " · "));
+      left.appendChild(el("span", "other-agent-focus-inline", focusText));
+      item.appendChild(left);
+      wrap.appendChild(item);
+    }
+  }
+}
+
+function populateAgentPillCard(card, agent) {
+  const convId = String(agent.conversationId || "default");
+  const shortId = convId.slice(0, 8);
+  const isActive = agent.status === "active";
+
+  card.className = isActive ? "agent-pill-card agent-pill-active" : "agent-pill-card";
+  card.dataset.convId = convId;
+
+  clearNode(card);
+
+  // Row 1: status badge, role + short ID, relative time + chevron
+  const head = el("span", "pill-head");
+  const titleGroup = el("span", "pill-title-group");
+  titleGroup.appendChild(statusBadge(agent.status || "idle", true));
+  titleGroup.appendChild(el("strong", "pill-role", roleLabelTr(agent.role)));
+  titleGroup.appendChild(el("span", "mono-muted", shortId));
+  head.appendChild(titleGroup);
+
+  const rightMeta = el("span", "pill-right-meta");
+  rightMeta.appendChild(el("span", "mono-muted", formatRelativeSeconds(agent.updatedAt)));
+  rightMeta.appendChild(el("span", "tile-chevron", "Detay ›"));
+  head.appendChild(rightMeta);
+  card.appendChild(head);
+
+  // Row 2: Bite-sized "what is happening now / what happened last"
+  const headline = agentHeadline(agent);
+  const headlineRow = el("span", "pill-headline");
+  headlineRow.appendChild(el("span", headline.tagClass, headline.tag));
+  headlineRow.appendChild(el("span", "pill-headline-text", headline.text));
+  card.appendChild(headlineRow);
+
+  // Row 3: Compact hap chips (active tasks, step progress, subagents, last tool)
+  const chips = el("span", "pill-chips");
+  const activeTasks = Array.isArray(agent.activeTasks) ? agent.activeTasks : [];
+  const steps = Array.isArray(agent.steps) ? agent.steps : [];
+  const subs = Array.isArray(agent.subagents) ? agent.subagents : [];
+
+  if (activeTasks.length > 0) {
+    chips.appendChild(el("span", "hap-chip hap-chip-live", `⚡ ${activeTasks.length} arka plan görevi`));
+  }
+  if (steps.length > 0) {
+    const doneSteps = steps.filter((s) => String(s.status || "").toLowerCase() === "done").length;
+    const curStep = steps.find((s) => String(s.status || "").toLowerCase() === "in_progress");
+    const stepText = curStep
+      ? `▶ Adım ${doneSteps + 1}/${steps.length}: ${curStep.title}`
+      : `✓ ${doneSteps}/${steps.length} adım`;
+    chips.appendChild(el("span", "hap-chip", stepText));
+  }
+  if (subs.length > 0) {
+    const activeSubs = subs.filter((s) => s.status === "active").length;
+    chips.appendChild(
+      el("span", "hap-chip", activeSubs > 0 ? `🤖 ${activeSubs} aktif alt-ajan` : `🤖 ${subs.length} alt-ajan`)
+    );
+  }
+  if (agent.lastTool && agent.lastTool !== "—" && activeTasks.length === 0) {
+    chips.appendChild(el("span", "hap-chip hap-chip-mono", `Son araç: ${agent.lastTool}`));
+  }
+  if (selectedAgentId === convId) {
+    chips.appendChild(el("span", "hap-chip hap-chip-accent", "Audit Filtreli"));
+  }
+
+  if (chips.childNodes.length > 0) {
+    card.appendChild(chips);
+  }
+}
+
 function renderAgents(agents) {
   const list = Array.isArray(agents) ? agents : [];
   const sig = JSON.stringify({ list, selectedAgentId });
   if (sig === lastSectionSigs.agents) return;
   lastSectionSigs.agents = sig;
 
-  const tbody = document.getElementById("agents-tbody");
+  const container = document.getElementById("agents-list");
   const empty = document.getElementById("agents-empty");
   const countEl = document.getElementById("agents-count");
   const resetBtn = document.getElementById("reset-agent-filter");
 
-  clearNode(tbody);
-  countEl.textContent = `${list.length} ajan`;
+  const activeCount = list.filter((a) => a.status === "active").length;
+  countEl.textContent = activeCount > 0 ? `${activeCount} aktif / ${list.length}` : `${list.length} oturum`;
+  countEl.className = activeCount > 0 ? "badge badge-ok" : "badge badge-neutral";
   resetBtn.hidden = !selectedAgentId;
 
   if (list.length === 0) {
+    clearNode(container);
     empty.hidden = false;
     return;
   }
   empty.hidden = true;
 
-  for (const agent of list) {
-    const tr = document.createElement("tr");
-    const shortId = String(agent.conversationId || "default").slice(0, 8);
-    tr.appendChild(el("th", "", `${agent.role || "primary"} (${shortId})`));
+  const existingById = new Map();
+  for (const child of Array.from(container.children)) {
+    if (child.dataset && child.dataset.convId) {
+      existingById.set(child.dataset.convId, child);
+    }
+  }
 
-    const stTd = document.createElement("td");
-    stTd.appendChild(statusBadge(agent.status || "idle"));
-    tr.appendChild(stTd);
+  const seenIds = new Set();
+  list.forEach((agent, index) => {
+    const convId = String(agent.conversationId || "default");
+    seenIds.add(convId);
+    let card = existingById.get(convId);
+    if (!card) {
+      card = document.createElement("button");
+      card.type = "button";
+      card.dataset.convId = convId;
+      card.addEventListener("click", () => {
+        openDetailDialog({ type: "agent", conversationId: convId });
+      });
+    }
+    const cardSig = JSON.stringify({ agent, selected: selectedAgentId === convId });
+    if (card.dataset.sig !== cardSig) {
+      card.dataset.sig = cardSig;
+      populateAgentPillCard(card, agent);
+    }
+    const atIndex = container.children[index];
+    if (atIndex !== card) {
+      container.insertBefore(card, atIndex || null);
+    }
+  });
 
-    tr.appendChild(el("td", "", agent.lastUserInput || "—"));
+  for (const [cid, node] of existingById.entries()) {
+    if (!seenIds.has(cid)) {
+      node.remove();
+    }
+  }
+}
 
-    const toolTd = document.createElement("td");
-    toolTd.appendChild(el("code", "", agent.lastTool || "—"));
-    tr.appendChild(toolTd);
+function renderSummaryHub(data) {
+  const sig = JSON.stringify({
+    taskState: data.taskState,
+    telemetry: data.telemetry,
+    emergencyStop: data.emergencyStop,
+    auditCount: (data.auditEntries || []).length,
+    latestAudit: (data.auditEntries || [])[0] || null,
+    selectedAgentId,
+    decisionsCount: (data.decisions || []).length,
+    latestDecision: (data.decisions || [])[0] || null,
+    papercutsCount: (data.papercuts || []).length,
+    progressTail: data.progressTail ? data.progressTail.slice(-200) : "",
+  });
+  if (sig === lastSectionSigs.hub) return;
+  lastSectionSigs.hub = sig;
 
-    tr.appendChild(
-      el("td", "mono-muted", `${agent.callsLastMinute ?? 0}/dk · hata:${agent.consecutiveErrors ?? 0}`)
-    );
+  // 1. Tasks tile
+  const ts = data.taskState;
+  const tasksVal = document.getElementById("tile-tasks-value");
+  const tasksSub = document.getElementById("tile-tasks-sub");
+  const progressFill = document.getElementById("tile-progress-fill");
+  if (!ts) {
+    tasksVal.textContent = "Plan yok";
+    tasksSub.textContent = "task_state.json bulunamadı";
+    progressFill.style.inlineSize = "0%";
+  } else {
+    const tasks = Array.isArray(ts.tasks) ? ts.tasks : [];
+    const passed = tasks.filter((t) => String(t.status || "").toLowerCase() === "passed").length;
+    const pct = tasks.length > 0 ? Math.round((passed / tasks.length) * 100) : 0;
+    const current = tasks.find((t) => String(t.status || "").toLowerCase() !== "passed");
+    tasksVal.textContent = tasks.length > 0 ? `${passed} / ${tasks.length} (%${pct})` : "0 görev";
+    progressFill.style.inlineSize = `${pct}%`;
+    tasksSub.textContent = current
+      ? `${current.id || ""}: ${current.title || ts.goal || "Devam ediyor"}`.replace(/^:\s*/, "")
+      : (ts.goal || "Tüm görevler tamamlandı");
+  }
 
-    const filterTd = document.createElement("td");
-    const filterBtn = el(
-      "button",
-      "btn btn-small",
-      selectedAgentId === agent.conversationId ? "Seçili" : "Logları Süz"
-    );
-    filterBtn.type = "button";
-    filterBtn.addEventListener("click", () => {
-      selectedAgentId = selectedAgentId === agent.conversationId ? null : agent.conversationId;
+  // 2. Telemetry tile
+  const tel = data.telemetry || {};
+  const stopInfo = data.emergencyStop || {};
+  const telVal = document.getElementById("tile-telemetry-value");
+  const telSub = document.getElementById("tile-telemetry-sub");
+  const errCount = tel.consecutiveErrors ?? 0;
+  const maxErr = tel.maxConsecutiveErrors ?? 4;
+  const callsMin = tel.callsLastMinute ?? 0;
+  const maxCalls = tel.maxCallsPerMinute ?? 30;
+  if (stopInfo.active) {
+    telVal.textContent = "Acil Durduruldu";
+    telVal.className = "tile-value text-err";
+  } else if (tel.tripped) {
+    telVal.textContent = "Devre Kesildi";
+    telVal.className = "tile-value text-err";
+  } else if (errCount > 0) {
+    telVal.textContent = `Dikkat (${errCount} hata)`;
+    telVal.className = "tile-value text-warn";
+  } else {
+    telVal.textContent = tel.headVerified ? "Güvenli · PASS" : "Güvenli";
+    telVal.className = "tile-value text-ok";
+  }
+  telSub.textContent = `Hata: ${errCount}/${maxErr} · Hız: ${callsMin}/${maxCalls}`;
+
+  // 3. Audit tile
+  const auditList = Array.isArray(data.auditEntries) ? data.auditEntries : [];
+  const scopedAudit = selectedAgentId
+    ? auditList.filter((e) => e.conversationId === selectedAgentId)
+    : auditList;
+  const auditErrors = scopedAudit.filter((e) => e.exitStatus === "error").length;
+  const auditVal = document.getElementById("tile-audit-value");
+  const auditSub = document.getElementById("tile-audit-sub");
+  auditVal.textContent = auditErrors > 0
+    ? `${scopedAudit.length} kayıt (${auditErrors} hata)`
+    : `${scopedAudit.length} kayıt`;
+  auditVal.className = auditErrors > 0 ? "tile-value text-warn" : "tile-value";
+  if (scopedAudit.length > 0) {
+    const latest = scopedAudit[0];
+    const t = formatTime(latest.timestamp);
+    auditSub.textContent = `${t} · ${latest.toolName || "—"}: ${latest.error || latest.summary || "ok"}`;
+  } else {
+    auditSub.textContent = selectedAgentId ? "Seçili ajan için kayıt yok" : "Henüz kayıt yok";
+  }
+
+  // 4. Decisions & Notes tile
+  const decisions = Array.isArray(data.decisions) ? data.decisions : [];
+  const papercuts = Array.isArray(data.papercuts) ? data.papercuts : [];
+  const notesVal = document.getElementById("tile-notes-value");
+  const notesSub = document.getElementById("tile-notes-sub");
+  notesVal.textContent = papercuts.length > 0
+    ? `${decisions.length} karar · ${papercuts.length} papercut`
+    : `${decisions.length} karar`;
+  if (papercuts.length > 0) {
+    const lastPc = papercuts[0];
+    notesSub.textContent = `Papercut (${lastPc.skill || "genel"}): ${lastPc.symptom || lastPc.suggested_fix || ""}`;
+  } else if (decisions.length > 0) {
+    const lastDec = decisions[decisions.length - 1];
+    notesSub.textContent = `${lastDec.id || "Karar"}: ${lastDec.topic || lastDec.decision || ""}`;
+  } else if (data.progressTail) {
+    const lines = data.progressTail.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    notesSub.textContent = lines.length > 0 ? lines[lines.length - 1] : "PROGRESS / HANDOFF";
+  } else {
+    notesSub.textContent = "Henüz karar veya not yok";
+  }
+}
+
+function buildAgentDetailContent(agent, auditEntries) {
+  const frag = document.createDocumentFragment();
+  const convId = String(agent.conversationId || "default");
+  const isActive = agent.status === "active";
+  const headline = agentHeadline(agent);
+
+  // 1. Current / Last Status highlight
+  const focusSec = el("section", "detail-section");
+  focusSec.appendChild(el("h2", "detail-section-title", isActive ? "Şu An Ne Yapıyor?" : "En Son Ne Oldu?"));
+  const focusBox = el("div", isActive ? "agent-focus-box is-active" : "agent-focus-box");
+  focusBox.appendChild(el("p", "agent-focus-text", headline.text));
+  focusSec.appendChild(focusBox);
+
+  if (agent.lastAssistantSummary && agent.lastAssistantSummary !== headline.text) {
+    const noteRow = el("div", "detail-kv");
+    noteRow.appendChild(el("span", "detail-kv-label", "Son Ajan Notu"));
+    noteRow.appendChild(el("span", "detail-kv-val", agent.lastAssistantSummary));
+    focusSec.appendChild(noteRow);
+  }
+  if (agent.lastUserInput) {
+    const reqRow = el("div", "detail-kv");
+    reqRow.appendChild(el("span", "detail-kv-label", "Kullanıcı İsteği"));
+    reqRow.appendChild(el("span", "detail-kv-val muted-row", agent.lastUserInput));
+    focusSec.appendChild(reqRow);
+  }
+  frag.appendChild(focusSec);
+
+  // 2. Running Background Tasks
+  const activeTasks = Array.isArray(agent.activeTasks) ? agent.activeTasks : [];
+  if (activeTasks.length > 0) {
+    const tSec = el("section", "detail-section");
+    tSec.appendChild(el("h2", "detail-section-title", `Çalışan Arka Plan Görevleri (${activeTasks.length})`));
+    const tasksBox = el("div", "agent-tasks-box");
+    for (const task of activeTasks) {
+      const taskItem = el("div", "agent-task-item");
+      const dur = formatDurationSeconds(task.startedAt);
+      const taskHead = el("div", "agent-task-head");
+      taskHead.appendChild(el("span", "badge badge-ok", "ÇALIŞIYOR"));
+      taskHead.appendChild(el("strong", "mono-muted", `${task.taskId || "task"}${dur ? ` · ${dur}` : ""}`));
+      taskItem.appendChild(taskHead);
+      if (task.description) {
+        taskItem.appendChild(el("div", "agent-task-desc", task.description));
+      }
+      if (task.logTail) {
+        taskItem.appendChild(el("pre", "task-log-tail", task.logTail));
+      }
+      tasksBox.appendChild(taskItem);
+    }
+    tSec.appendChild(tasksBox);
+    frag.appendChild(tSec);
+  }
+
+  // 3. Steps checklist
+  const steps = Array.isArray(agent.steps) ? agent.steps : [];
+  if (steps.length > 0) {
+    const doneSteps = steps.filter((s) => String(s.status || "").toLowerCase() === "done").length;
+    const sSec = el("section", "detail-section");
+    sSec.appendChild(el("h2", "detail-section-title", `Adım İlerlemesi (${doneSteps} / ${steps.length})`));
+    const ul = el("ul", "agent-steps-list");
+    for (const st of steps) {
+      const stStatus = String(st.status || "pending").toLowerCase();
+      const li = el("li", `agent-step-item step-${stStatus}`);
+      li.appendChild(el("span", "step-icon", stepIcon(stStatus)));
+      li.appendChild(el("span", "step-title", st.title || "—"));
+      ul.appendChild(li);
+    }
+    sSec.appendChild(ul);
+    frag.appendChild(sSec);
+  }
+
+  // 4. Subagents
+  const subs = Array.isArray(agent.subagents) ? agent.subagents : [];
+  if (subs.length > 0) {
+    const subSec = el("section", "detail-section");
+    subSec.appendChild(el("h2", "detail-section-title", `Alt-Ajanlar (${subs.length})`));
+    const subsList = el("div", "subagents-stack");
+    for (const sub of subs) {
+      const sRow = el("div", "subagent-row");
+      const sTop = el("div", "subagent-top");
+      sTop.appendChild(statusBadge(sub.status || (sub.state === "SUBAGENT_STATE_ALIVE" ? "idle" : "done"), true));
+      sTop.appendChild(el("strong", "", sub.role || "subagent"));
+      sTop.appendChild(el("span", "mono-muted", `${sub.typeName || "sub"} · ${String(sub.conversationId || "").slice(0, 8)}`));
+      if (sub.updatedAt) {
+        sTop.appendChild(el("span", "mono-muted", ` · ${formatRelativeSeconds(sub.updatedAt)}`));
+      }
+      sRow.appendChild(sTop);
+      const sDetail = sub.currentFocus || sub.lastSummary || (sub.lastTool && sub.lastTool !== "—" ? `Son araç: ${sub.lastTool}` : "");
+      if (sDetail) {
+        sRow.appendChild(el("div", "subagent-detail", sDetail));
+      }
+      subsList.appendChild(sRow);
+    }
+    subSec.appendChild(subsList);
+    frag.appendChild(subSec);
+  }
+
+  // 5. Recent tools
+  const recentTools = Array.isArray(agent.recentTools) ? agent.recentTools : [];
+  if (recentTools.length > 0) {
+    const rtSec = el("section", "detail-section");
+    rtSec.appendChild(el("h2", "detail-section-title", `Son Araç Çağrıları (${recentTools.length})`));
+    const toolsList = el("ul", "recent-tools-list");
+    for (const rt of recentTools) {
+      const li = el("li", "recent-tool-item");
+      li.appendChild(el("span", "mono-muted", formatTime(rt.timestamp)));
+      li.appendChild(el("code", "tool-name-chip", rt.toolName || "tool"));
+      li.appendChild(el("span", "tool-summary-text", rt.summary || "—"));
+      toolsList.appendChild(li);
+    }
+    rtSec.appendChild(toolsList);
+    frag.appendChild(rtSec);
+  }
+
+  // 6. Stats & Audit link
+  const footSec = el("section", "detail-section detail-meta-foot");
+  const statsParts = [];
+  if (agent.stepCount > 0) statsParts.push(`Adım: ${agent.stepCount}`);
+  statsParts.push(`Araç: ${agent.totalCalls ?? 0}`);
+  if (agent.source !== "runtime") {
+    statsParts.push(`Hız: ${agent.callsLastMinute ?? 0}/dk`);
+    statsParts.push(`Hata: ${agent.consecutiveErrors ?? 0}`);
+  }
+  footSec.appendChild(el("span", "mono-muted", statsParts.join(" · ")));
+
+  const auditList = Array.isArray(auditEntries) ? auditEntries : [];
+  if (auditList.some((e) => e.conversationId === convId)) {
+    const auditBtn = el("button", "btn btn-small", "Bu Ajanın Audit Logunu Gör");
+    auditBtn.type = "button";
+    auditBtn.addEventListener("click", () => {
+      selectedAgentId = convId;
       if (lastSnapshot) {
         renderAgents(lastSnapshot.agents);
-        renderAudit(lastSnapshot.auditEntries);
+        renderSummaryHub(lastSnapshot);
       }
+      openDetailDialog({ type: "audit" });
     });
-    filterTd.appendChild(filterBtn);
-    tr.appendChild(filterTd);
-
-    tbody.appendChild(tr);
+    footSec.appendChild(auditBtn);
   }
+  frag.appendChild(footSec);
+
+  return frag;
 }
 
-function renderTasks(taskState) {
-  const sig = JSON.stringify(taskState || null);
-  if (sig === lastSectionSigs.tasks) return;
-  lastSectionSigs.tasks = sig;
-
-  const tbody = document.getElementById("tasks-tbody");
-  const empty = document.getElementById("tasks-empty");
-  const goalText = document.getElementById("goal-text");
-  const progressSummary = document.getElementById("progress-summary");
-  const barWrap = document.getElementById("progress-bar-wrap");
-  const barFill = document.getElementById("progress-bar-fill");
-  const constraintsWrap = document.getElementById("constraints-wrap");
-  const constraintsList = document.getElementById("constraints-list");
-
-  clearNode(tbody);
-  clearNode(constraintsList);
-
-  if (!taskState) {
-    goalText.textContent = "Aktif görev dosyası bulunamadı (.agent-state/task_state.json).";
-    progressSummary.textContent = "0 / 0 görev";
-    barFill.style.inlineSize = "0%";
-    barWrap.setAttribute("aria-valuenow", "0");
-    constraintsWrap.hidden = true;
-    empty.hidden = false;
-    return;
+function buildTasksDetailContent(data) {
+  const frag = document.createDocumentFragment();
+  const ts = data.taskState;
+  if (!ts) {
+    frag.appendChild(el("p", "empty-card", "Bu proje için tanımlı .agent-state/task_state.json dosyası bulunmuyor."));
+    return frag;
   }
 
-  empty.hidden = true;
-  goalText.textContent = taskState.goal || "(Hedef belirtilmemiş)";
+  const goalSec = el("section", "detail-section");
+  goalSec.appendChild(el("h2", "detail-section-title", "Proje Hedefi"));
+  goalSec.appendChild(el("p", "goal-text", ts.goal || "(Hedef belirtilmemiş)"));
 
-  const constraints = Array.isArray(taskState.non_negotiable_constraints)
-    ? taskState.non_negotiable_constraints
-    : [];
-  if (constraints.length > 0) {
-    constraintsWrap.hidden = false;
-    for (const item of constraints) {
-      constraintsList.appendChild(el("li", "", item));
-    }
-  } else {
-    constraintsWrap.hidden = true;
-  }
-
-  const tasks = Array.isArray(taskState.tasks) ? taskState.tasks : [];
+  const tasks = Array.isArray(ts.tasks) ? ts.tasks : [];
   const passed = tasks.filter((t) => String(t.status || "").toLowerCase() === "passed").length;
   const pct = tasks.length > 0 ? Math.round((passed / tasks.length) * 100) : 0;
-  progressSummary.textContent = `${passed} / ${tasks.length} görev tamamlandı (%${pct})`;
-  barFill.style.inlineSize = `${pct}%`;
-  barWrap.setAttribute("aria-valuenow", String(pct));
 
-  for (const task of tasks) {
-    const tr = document.createElement("tr");
-    tr.appendChild(el("th", "", task.id || "—"));
-    tr.appendChild(el("td", "", task.title || "—"));
+  const track = el("div", "progress-track");
+  track.setAttribute("role", "progressbar");
+  track.setAttribute("aria-valuemin", "0");
+  track.setAttribute("aria-valuemax", "100");
+  track.setAttribute("aria-valuenow", String(pct));
+  const fill = el("div", "progress-fill");
+  fill.style.inlineSize = `${pct}%`;
+  track.appendChild(fill);
+  goalSec.appendChild(track);
+  goalSec.appendChild(el("p", "mono-muted", `${passed} / ${tasks.length} görev tamamlandı (%${pct})`));
 
-    const statusTd = document.createElement("td");
-    statusTd.appendChild(statusBadge(task.status || "pending"));
-    tr.appendChild(statusTd);
-
-    const verdictTd = document.createElement("td");
-    verdictTd.appendChild(statusBadge(task.last_verdict || "INCONCLUSIVE"));
-    tr.appendChild(verdictTd);
-
-    tr.appendChild(el("td", "mono-muted", `${task.attempts ?? 0} / ${task.max_attempts ?? 3}`));
-
-    const cmdTd = document.createElement("td");
-    cmdTd.appendChild(el("code", "", task.verification_cmd || "—"));
-    tr.appendChild(cmdTd);
-
-    tbody.appendChild(tr);
+  const constraints = Array.isArray(ts.non_negotiable_constraints) ? ts.non_negotiable_constraints : [];
+  if (constraints.length > 0) {
+    const cTitle = el("h3", "", "Değişmez Kısıtlar");
+    cTitle.className = "detail-subhead";
+    goalSec.appendChild(cTitle);
+    const ul = el("ul", "chip-list");
+    for (const item of constraints) {
+      ul.appendChild(el("li", "", item));
+    }
+    goalSec.appendChild(ul);
   }
-}
+  frag.appendChild(goalSec);
 
-function renderDecisions(decisions) {
-  const sig = JSON.stringify(Array.isArray(decisions) ? decisions : []);
-  if (sig === lastSectionSigs.decisions) return;
-  lastSectionSigs.decisions = sig;
-
-  const tbody = document.getElementById("decisions-tbody");
-  const empty = document.getElementById("decisions-empty");
-  clearNode(tbody);
-
-  if (!Array.isArray(decisions) || decisions.length === 0) {
-    empty.hidden = false;
-    return;
-  }
-  empty.hidden = true;
-
-  for (const row of decisions) {
-    const tr = document.createElement("tr");
-    tr.appendChild(el("th", "", row.id || "—"));
-    tr.appendChild(el("td", "", row.topic || "—"));
-    tr.appendChild(el("td", "", row.decision || "—"));
-    tr.appendChild(el("td", "mono-muted", row.rationale || "—"));
-    tbody.appendChild(tr);
-  }
-}
-
-function renderAudit(entries) {
-  const list = Array.isArray(entries) ? entries : [];
-  const errorsOnly = document.getElementById("errors-only").checked;
-  const sig = JSON.stringify({ list, selectedAgentId, errorsOnly });
-  if (sig === lastSectionSigs.audit) return;
-  lastSectionSigs.audit = sig;
-
-  const tbody = document.getElementById("audit-tbody");
-  const empty = document.getElementById("audit-empty");
-  const countEl = document.getElementById("audit-count");
-  const agentBadge = document.getElementById("audit-agent-badge");
-
-  clearNode(tbody);
-
-  let activeList = list;
-  if (selectedAgentId) {
-    activeList = activeList.filter((e) => e.conversationId === selectedAgentId);
-    agentBadge.hidden = false;
-    agentBadge.textContent = `Ajan: ${selectedAgentId.slice(0, 8)}`;
+  const listSec = el("section", "detail-section");
+  listSec.appendChild(el("h2", "detail-section-title", `Görev Listesi (${tasks.length})`));
+  if (tasks.length === 0) {
+    listSec.appendChild(el("p", "empty-card", "Henüz görev tanımlanmamış."));
   } else {
-    agentBadge.hidden = true;
+    const stack = el("div", "detail-cards-stack");
+    for (const task of tasks) {
+      const row = el("article", "detail-item-card");
+      const top = el("div", "detail-item-top");
+      const left = el("div", "detail-item-badges");
+      left.appendChild(el("code", "tool-name-chip", task.id || "—"));
+      left.appendChild(statusBadge(task.status || "pending", true));
+      left.appendChild(statusBadge(task.last_verdict || "INCONCLUSIVE"));
+      top.appendChild(left);
+      top.appendChild(el("span", "mono-muted", `Deneme: ${task.attempts ?? 0}/${task.max_attempts ?? 3}`));
+      row.appendChild(top);
+      row.appendChild(el("div", "detail-item-title", task.title || "—"));
+      if (task.verification_cmd) {
+        row.appendChild(el("code", "detail-item-code", task.verification_cmd));
+      }
+      stack.appendChild(row);
+    }
+    listSec.appendChild(stack);
+  }
+  frag.appendChild(listSec);
+  return frag;
+}
+
+function buildTelemetryDetailContent(data) {
+  const frag = document.createDocumentFragment();
+  const tel = data.telemetry || {};
+  const stopInfo = data.emergencyStop || {};
+
+  if (stopInfo.active || tel.tripped) {
+    const warn = el("div", "alert-banner");
+    warn.textContent = stopInfo.active
+      ? `Acil Durdurma Aktif: ${stopInfo.reason || "Operatör tarafından durduruldu."}`
+      : `Devre Kesici Tetiklendi: ${tel.tripReason || "İnsan incelemesi gerekiyor."}`;
+    frag.appendChild(warn);
   }
 
-  const filtered = errorsOnly ? activeList.filter((e) => e.exitStatus === "error") : activeList;
-  countEl.textContent = `${filtered.length} kayıt`;
+  const kpiSec = el("section", "detail-section");
+  kpiSec.appendChild(el("h2", "detail-section-title", "Zero-Trust Devre Kesici Sayaçları"));
+  const grid = el("div", "kpi-grid");
+
+  const makeKpi = (label, value, sub) => {
+    const card = el("article", "kpi-card-inline");
+    card.appendChild(el("span", "kpi-label", label));
+    card.appendChild(el("strong", "kpi-value", value));
+    card.appendChild(el("span", "kpi-sub", sub));
+    return card;
+  };
+
+  const mins = Math.floor((tel.elapsedSeconds ?? 0) / 60);
+  const maxMins = Math.floor((tel.maxWallClockSeconds ?? 1200) / 60);
+
+  grid.appendChild(makeKpi("Çağrı Hızı (60 sn)", `${tel.callsLastMinute ?? 0} / ${tel.maxCallsPerMinute ?? 30}`, "Hız koruyucusu"));
+  grid.appendChild(makeKpi("Ardışık Hata", `${tel.consecutiveErrors ?? 0} / ${tel.maxConsecutiveErrors ?? 4}`, "Kısır döngü eşiği"));
+  grid.appendChild(makeKpi("Tekrarlanan Yazma", `${tel.duplicateReplayCount ?? 0} / ${tel.maxDuplicateMutatingReplays ?? 3}`, "Aynı Git HEAD"));
+  grid.appendChild(makeKpi("HEAD Doğrulaması", tel.headVerified ? "DOĞRULANDI" : "BEKLENİYOR", `Süre: ${mins} / ${maxMins} dk`));
+
+  kpiSec.appendChild(grid);
+  frag.appendChild(kpiSec);
+
+  const envSec = el("section", "detail-section");
+  envSec.appendChild(el("h2", "detail-section-title", "Çalışma Alanı Bilgisi"));
+  const addKv = (k, v) => {
+    const r = el("div", "detail-kv");
+    r.appendChild(el("span", "detail-kv-label", k));
+    r.appendChild(el("code", "detail-kv-val", v || "—"));
+    envSec.appendChild(r);
+  };
+  addKv("Proje", data.projectName || "—");
+  addKv("Git HEAD", String(data.gitHeadSha || "NO_GIT").slice(0, 12));
+  addKv("Dizin", data.projectPath || "—");
+  addKv("Telemetri", data.runtimeTelemetryEnabled ? "Canlı Antigravity oturumları + kanca" : "Yalnızca kanca (.autonomous-state)");
+  frag.appendChild(envSec);
+
+  return frag;
+}
+
+function renderAuditItemsInto(container, data) {
+  clearNode(container);
+  const entries = Array.isArray(data.auditEntries) ? data.auditEntries : [];
+  let activeList = selectedAgentId
+    ? entries.filter((e) => e.conversationId === selectedAgentId)
+    : entries;
+  const filtered = auditErrorsOnly ? activeList.filter((e) => e.exitStatus === "error") : activeList;
 
   if (filtered.length === 0) {
-    empty.hidden = false;
+    container.appendChild(
+      el(
+        "p",
+        "empty-card",
+        "Eşleşen audit kaydı yok. Kanca denetimi için projede autonomous-core kancalarının etkin olduğundan emin olun."
+      )
+    );
     return;
   }
-  empty.hidden = true;
 
+  const stack = el("div", "detail-cards-stack");
   for (const entry of filtered) {
-    const tr = document.createElement("tr");
-    tr.appendChild(el("th", "", formatTime(entry.timestamp)));
-
+    const row = el("article", "detail-item-card");
+    const top = el("div", "detail-item-top");
+    const left = el("div", "detail-item-badges");
+    left.appendChild(el("span", "mono-muted", formatTime(entry.timestamp)));
+    left.appendChild(el("code", "tool-name-chip", entry.toolName || "—"));
+    if (entry.activeSkill) {
+      left.appendChild(el("span", "badge badge-neutral", entry.activeSkill));
+    }
+    left.appendChild(statusBadge(entry.exitStatus || "ok", true));
+    top.appendChild(left);
     const shortConv = String(entry.conversationId || "default").slice(0, 6);
-    tr.appendChild(el("td", "mono-muted", `${entry.agentRole || "primary"} (${shortConv})`));
-    tr.appendChild(el("td", "", entry.toolName || "—"));
-
-    const stTd = document.createElement("td");
-    stTd.appendChild(statusBadge(entry.exitStatus || "ok"));
-    tr.appendChild(stTd);
-
     const sha = String(entry.gitHeadSha || "NO_GIT").slice(0, 8);
-    tr.appendChild(el("td", "mono-muted", sha));
-
+    top.appendChild(el("span", "mono-muted", `${entry.agentRole || "primary"} (${shortConv}) · ${sha}`));
+    row.appendChild(top);
     const detail = entry.error ? `${entry.summary} | HATA: ${entry.error}` : (entry.summary || "—");
-    const detailTd = document.createElement("td");
-    detailTd.appendChild(el("code", "", detail));
-    tr.appendChild(detailTd);
+    row.appendChild(el("code", "detail-item-code", detail));
+    stack.appendChild(row);
+  }
+  container.appendChild(stack);
+}
 
-    tbody.appendChild(tr);
+function buildAuditDetailContent(data) {
+  const frag = document.createDocumentFragment();
+  const controls = el("div", "detail-filter-bar");
+
+  const toggleLabel = el("label", "toggle-label");
+  const cb = document.createElement("input");
+  cb.type = "checkbox";
+  cb.id = "detail-errors-only";
+  cb.checked = auditErrorsOnly;
+  toggleLabel.appendChild(cb);
+  toggleLabel.appendChild(el("span", "", "Yalnızca hatalar"));
+  controls.appendChild(toggleLabel);
+
+  if (selectedAgentId) {
+    controls.appendChild(el("span", "badge badge-neutral", `Ajan: ${selectedAgentId.slice(0, 8)}`));
+    const clearBtn = el("button", "btn btn-small", "Tümünü Göster");
+    clearBtn.type = "button";
+    clearBtn.addEventListener("click", () => {
+      selectedAgentId = null;
+      if (lastSnapshot) {
+        renderAgents(lastSnapshot.agents);
+        renderSummaryHub(lastSnapshot);
+        renderDetailDialogBody(lastSnapshot, true);
+      }
+    });
+    controls.appendChild(clearBtn);
+  }
+  frag.appendChild(controls);
+
+  const listWrap = el("div", "");
+  listWrap.id = "detail-audit-list";
+  renderAuditItemsInto(listWrap, data);
+  frag.appendChild(listWrap);
+
+  cb.addEventListener("change", () => {
+    auditErrorsOnly = cb.checked;
+    if (lastSnapshot) {
+      renderAuditItemsInto(listWrap, lastSnapshot);
+    }
+  });
+
+  return frag;
+}
+
+function buildNotesDetailContent(data) {
+  const frag = document.createDocumentFragment();
+  const decisions = Array.isArray(data.decisions) ? data.decisions : [];
+
+  const decSec = el("section", "detail-section");
+  decSec.appendChild(el("h2", "detail-section-title", `Alınan Kararlar (${decisions.length})`));
+  if (decisions.length === 0) {
+    decSec.appendChild(el("p", "empty-card", "Henüz kayıtlı karar bulunmuyor (DECISIONS.md)."));
+  } else {
+    const stack = el("div", "detail-cards-stack");
+    for (const row of decisions) {
+      const card = el("article", "detail-item-card");
+      const top = el("div", "detail-item-top");
+      top.appendChild(el("code", "tool-name-chip", row.id || "—"));
+      top.appendChild(el("strong", "", row.topic || "—"));
+      card.appendChild(top);
+      card.appendChild(el("div", "detail-item-title", row.decision || "—"));
+      if (row.rationale) {
+        card.appendChild(el("div", "muted-row", row.rationale));
+      }
+      stack.appendChild(card);
+    }
+    decSec.appendChild(stack);
+  }
+  frag.appendChild(decSec);
+
+  const papercuts = Array.isArray(data.papercuts) ? data.papercuts : [];
+  const pcSec = el("section", "detail-section");
+  pcSec.appendChild(el("h2", "detail-section-title", `Ajan Sürtünme Kayıtları / Papercuts (${papercuts.length})`));
+  if (papercuts.length === 0) {
+    pcSec.appendChild(el("p", "empty-card", "Henüz kaydedilmiş papercut bulunmuyor (.agent-state/papercuts.jsonl)."));
+  } else {
+    const pcStack = el("div", "detail-cards-stack");
+    for (const pc of papercuts) {
+      const card = el("article", "detail-item-card");
+      const top = el("div", "detail-item-top");
+      top.appendChild(el("code", "tool-name-chip", pc.skill || "general"));
+      if (pc.timestamp) top.appendChild(el("span", "mono-muted", formatTime(pc.timestamp)));
+      card.appendChild(top);
+      card.appendChild(el("div", "detail-item-title", pc.symptom || "—"));
+      if (pc.actual) card.appendChild(el("div", "muted-row", `Gerçekleşen: ${pc.actual}`));
+      if (pc.suggested_fix) card.appendChild(el("code", "detail-item-code", `Öneri: ${pc.suggested_fix}`));
+      pcStack.appendChild(card);
+    }
+    pcSec.appendChild(pcStack);
+  }
+  frag.appendChild(pcSec);
+
+  const progSec = el("section", "detail-section");
+  progSec.appendChild(el("h2", "detail-section-title", "Son İlerleme Notları (PROGRESS.md)"));
+  progSec.appendChild(el("pre", "code-box", data.progressTail || "Henüz PROGRESS.md kaydı yok."));
+  frag.appendChild(progSec);
+
+  const handSec = el("section", "detail-section");
+  handSec.appendChild(el("h2", "detail-section-title", "Son Handoff Sözleşmesi (HANDOFF.md)"));
+  handSec.appendChild(el("pre", "code-box", data.handoffRaw || "Henüz HANDOFF.md kaydı yok."));
+  frag.appendChild(handSec);
+
+  return frag;
+}
+
+function renderDetailDialogBody(data, force = false) {
+  if (!openDetailContext || !data) return;
+  const titleEl = document.getElementById("detail-dialog-title");
+  const badgeEl = document.getElementById("detail-dialog-badge");
+  const subEl = document.getElementById("detail-dialog-subtitle");
+  const bodyEl = document.getElementById("detail-dialog-body");
+
+  const ctx = openDetailContext;
+  let sig = "";
+  if (ctx.type === "agent") {
+    const agent = (data.agents || []).find((a) => a.conversationId === ctx.conversationId);
+    if (!agent) {
+      titleEl.textContent = "Ajan Oturumu";
+      badgeEl.hidden = true;
+      subEl.hidden = true;
+      clearNode(bodyEl);
+      bodyEl.appendChild(el("p", "empty-card", "Bu ajan oturumu artık listede yer almıyor."));
+      return;
+    }
+    sig = JSON.stringify({ type: "agent", agent, auditCount: (data.auditEntries || []).length });
+    if (!force && sig === lastDetailSignature) return;
+    lastDetailSignature = sig;
+
+    const shortId = String(agent.conversationId || "").slice(0, 8);
+    titleEl.textContent = `${roleLabelTr(agent.role)} (${shortId})`;
+    const stBadge = statusBadge(agent.status || "idle", true);
+    badgeEl.className = stBadge.className;
+    badgeEl.textContent = stBadge.textContent;
+    badgeEl.hidden = false;
+
+    const subParts = [];
+    if (agent.model) subParts.push(agent.model);
+    subParts.push(sourceLabelTr(agent.source));
+    subParts.push(formatRelativeSeconds(agent.updatedAt));
+    subEl.textContent = subParts.join(" · ");
+    subEl.hidden = false;
+
+    const prevScroll = bodyEl.scrollTop;
+    clearNode(bodyEl);
+    bodyEl.appendChild(buildAgentDetailContent(agent, data.auditEntries));
+    bodyEl.scrollTop = prevScroll;
+    return;
+  }
+
+  if (ctx.type === "tasks") {
+    sig = JSON.stringify({ type: "tasks", taskState: data.taskState });
+    if (!force && sig === lastDetailSignature) return;
+    lastDetailSignature = sig;
+    titleEl.textContent = "Görev Planı & Hedef";
+    badgeEl.hidden = true;
+    subEl.textContent = ".agent-state/task_state.json";
+    subEl.hidden = false;
+    const prevScroll = bodyEl.scrollTop;
+    clearNode(bodyEl);
+    bodyEl.appendChild(buildTasksDetailContent(data));
+    bodyEl.scrollTop = prevScroll;
+    return;
+  }
+
+  if (ctx.type === "telemetry") {
+    sig = JSON.stringify({ type: "telemetry", telemetry: data.telemetry, stop: data.emergencyStop, sha: data.gitHeadSha });
+    if (!force && sig === lastDetailSignature) return;
+    lastDetailSignature = sig;
+    titleEl.textContent = "Güvenlik & Devre Kesici";
+    badgeEl.hidden = true;
+    subEl.textContent = "Zero-Trust kanca telemetrisi";
+    subEl.hidden = false;
+    const prevScroll = bodyEl.scrollTop;
+    clearNode(bodyEl);
+    bodyEl.appendChild(buildTelemetryDetailContent(data));
+    bodyEl.scrollTop = prevScroll;
+    return;
+  }
+
+  if (ctx.type === "audit") {
+    sig = JSON.stringify({ type: "audit", auditEntries: data.auditEntries, selectedAgentId, auditErrorsOnly });
+    if (!force && sig === lastDetailSignature) return;
+    lastDetailSignature = sig;
+    titleEl.textContent = "Güvenlik ve Araç Günlüğü";
+    badgeEl.hidden = true;
+    const total = (data.auditEntries || []).length;
+    subEl.textContent = selectedAgentId ? `Ajan filtresi: ${selectedAgentId.slice(0, 8)}` : `${total} kayıt`;
+    subEl.hidden = false;
+
+    const existingList = document.getElementById("detail-audit-list");
+    if (existingList && !force) {
+      renderAuditItemsInto(existingList, data);
+    } else {
+      const prevScroll = bodyEl.scrollTop;
+      clearNode(bodyEl);
+      bodyEl.appendChild(buildAuditDetailContent(data));
+      bodyEl.scrollTop = prevScroll;
+    }
+    return;
+  }
+
+  if (ctx.type === "notes") {
+    sig = JSON.stringify({ type: "notes", decisions: data.decisions, papercuts: data.papercuts, p: data.progressTail, h: data.handoffRaw });
+    if (!force && sig === lastDetailSignature) return;
+    lastDetailSignature = sig;
+    titleEl.textContent = "Kararlar & İlerleme Notları";
+    badgeEl.hidden = true;
+    subEl.textContent = "DECISIONS.md · papercuts.jsonl · PROGRESS.md · HANDOFF.md";
+    subEl.hidden = false;
+    const prevScroll = bodyEl.scrollTop;
+    clearNode(bodyEl);
+    bodyEl.appendChild(buildNotesDetailContent(data));
+    bodyEl.scrollTop = prevScroll;
+  }
+}
+
+function openDetailDialog(ctx) {
+  openDetailContext = ctx;
+  lastDetailSignature = null;
+  const dlg = document.getElementById("detail-dialog");
+  const bodyEl = document.getElementById("detail-dialog-body");
+  if (lastSnapshot) {
+    renderDetailDialogBody(lastSnapshot, true);
+  }
+  bodyEl.scrollTop = 0;
+  if (!dlg.open) {
+    dlg.showModal();
   }
 }
 
@@ -319,11 +1012,11 @@ function renderSnapshot(data) {
   activeProjectId = data.activeProjectId || activeProjectId;
 
   renderProjectTabs(data.projects, activeProjectId);
+  renderOtherAgents(data.otherActiveAgents);
 
   document.getElementById("project-name").textContent = data.projectName || "—";
-  document.getElementById("git-head").textContent = `HEAD: ${String(data.gitHeadSha || "NO_GIT").slice(0, 8)}`;
-  document.getElementById("last-updated").textContent = `Son güncelleme: ${formatTime(data.generatedAt)}`;
-  document.getElementById("project-path-footer").textContent = data.projectPath || "";
+  document.getElementById("last-updated").textContent = `Son: ${formatTime(data.generatedAt)}`;
+  document.getElementById("git-head-footer").textContent = `HEAD: ${String(data.gitHeadSha || "NO_GIT").slice(0, 8)}`;
 
   const tel = data.telemetry || {};
   const stopInfo = data.emergencyStop || {};
@@ -344,14 +1037,16 @@ function renderSnapshot(data) {
     resumeBtn.hidden = true;
   }
 
+  const activeAgents = Array.isArray(data.agents) ? data.agents.filter((a) => a.status === "active").length : 0;
+
   if (stopInfo.active) {
     healthPill.className = "badge badge-err";
-    healthPill.textContent = "ACİL DURDURULDU";
+    healthPill.textContent = "DURDURULDU";
     alertBanner.hidden = false;
     alertBanner.textContent = `Acil Durdurma Aktif: ${stopInfo.reason || "Operatör tarafından durduruldu."}`;
   } else if (tel.tripped) {
     healthPill.className = "badge badge-err";
-    healthPill.textContent = "DEVRE KESİCİ TETİKLENDİ";
+    healthPill.textContent = "KESİLDİ";
     alertBanner.hidden = false;
     alertBanner.textContent = `Devre Kesici Durdurdu: ${tel.tripReason || "İnsan incelemesi gerekiyor."}`;
   } else if (data.taskStateError) {
@@ -359,27 +1054,194 @@ function renderSnapshot(data) {
     healthPill.textContent = "DURUM HATASI";
     alertBanner.hidden = false;
     alertBanner.textContent = data.taskStateError;
-  } else {
+  } else if (activeAgents > 0) {
     healthPill.className = "badge badge-ok";
-    healthPill.textContent = "ZERO-TRUST AKTİF";
+    healthPill.textContent = `${activeAgents} ÇALIŞIYOR`;
+    alertBanner.hidden = true;
+  } else {
+    healthPill.className = "badge badge-neutral";
+    healthPill.textContent = "HAZIR";
     alertBanner.hidden = true;
   }
 
-  document.getElementById("kpi-velocity").textContent = `${tel.callsLastMinute ?? 0} / ${tel.maxCallsPerMinute ?? 30}`;
-  document.getElementById("kpi-errors").textContent = `${tel.consecutiveErrors ?? 0} / ${tel.maxConsecutiveErrors ?? 4}`;
-  document.getElementById("kpi-replays").textContent = `${tel.duplicateReplayCount ?? 0} / ${tel.maxDuplicateMutatingReplays ?? 3}`;
-  document.getElementById("kpi-verified").textContent = tel.headVerified ? "DOĞRULANDI (PASS)" : "BEKLENİYOR";
-  const mins = Math.floor((tel.elapsedSeconds ?? 0) / 60);
-  const maxMins = Math.floor((tel.maxWallClockSeconds ?? 1200) / 60);
-  document.getElementById("kpi-elapsed").textContent = `Oturum süresi: ${mins} / ${maxMins} dk`;
-
   renderAgents(data.agents);
-  renderTasks(data.taskState);
+  renderStudio(data);
   renderStaging(data);
-  renderDecisions(data.decisions);
-  document.getElementById("progress-pre").textContent = data.progressTail || "Henüz PROGRESS.md kaydı yok.";
-  document.getElementById("handoff-pre").textContent = data.handoffRaw || "Henüz HANDOFF.md kaydı yok.";
-  renderAudit(data.auditEntries);
+  renderSummaryHub(data);
+
+  const detailDialog = document.getElementById("detail-dialog");
+  if (detailDialog && detailDialog.open && openDetailContext) {
+    renderDetailDialogBody(data, false);
+  }
+}
+
+function formatBytesTr(bytes) {
+  const num = Number(bytes || 0);
+  if (!Number.isFinite(num) || num <= 0) return "0 KB";
+  if (num >= 1024 * 1024) return `${(num / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(num / 1024))} KB`;
+}
+
+function renderStudio(data) {
+  const section = document.getElementById("studio-section");
+  const studio = data.studio;
+  if (!section || !studio || !studio.available) {
+    if (section) section.hidden = true;
+    return;
+  }
+
+  section.hidden = false;
+  const controlWarning = document.getElementById("studio-control-warning");
+  const uploadBtn = document.getElementById("studio-upload-btn");
+  const genBtn = document.getElementById("studio-generate-btn");
+  const hfSaveBtn = document.getElementById("studio-hf-save-btn");
+  const readinessBadge = document.getElementById("studio-readiness-badge");
+  const voiceCount = document.getElementById("studio-voice-count");
+  const voiceList = document.getElementById("studio-voice-list");
+  const scriptSelect = document.getElementById("studio-script-select");
+  const sampleSelect = document.getElementById("studio-sample-select");
+  const hfDetails = document.getElementById("studio-hf-details");
+  const hfSummary = document.getElementById("studio-hf-summary");
+
+  const vc = studio.voiceClone || {};
+  const scripts = Array.isArray(studio.scripts) ? studio.scripts : [];
+  const samples = Array.isArray(studio.voiceSamples) ? studio.voiceSamples : [];
+  const job = studio.job || { status: "idle" };
+  const isRunning = job.status === "running";
+  const controlsAllowed = Boolean(data.controlEnabled);
+
+  controlWarning.hidden = controlsAllowed;
+
+  if (!vc.venvReady) {
+    readinessBadge.className = "badge badge-warn";
+    readinessBadge.textContent = ".venv-clone eksik";
+  } else if (!vc.hfTokenSet) {
+    readinessBadge.className = "badge badge-warn";
+    readinessBadge.textContent = "HF Token Gerekli";
+  } else if (samples.length === 0) {
+    readinessBadge.className = "badge badge-warn";
+    readinessBadge.textContent = "Ses Kaydı Bekleniyor";
+  } else {
+    readinessBadge.className = "badge badge-ok";
+    readinessBadge.textContent = "Kendi Sesinle Hazır ($0)";
+  }
+
+  if (!studioHfInitialized) {
+    studioHfInitialized = true;
+    hfDetails.open = !vc.hfTokenSet;
+  }
+  hfSummary.textContent = vc.hfTokenSet
+    ? "Hugging Face Token (Kayıtlı ✓ — Güncellemek için aç)"
+    : "Hugging Face Token (Ses Klonu İçin Tek Seferlik Gerekli)";
+
+  voiceCount.textContent = `${samples.length} kayıt`;
+  voiceCount.className = samples.length > 0 ? "badge badge-ok" : "badge badge-neutral";
+
+  clearNode(voiceList);
+  if (samples.length === 0) {
+    voiceList.appendChild(el("span", "studio-hint", "Henüz yüklenmiş ses örneği yok."));
+  } else {
+    for (const smp of samples.slice(0, 5)) {
+      voiceList.appendChild(el("span", "hap-chip", `${smp.name} (${formatBytesTr(smp.sizeBytes)})`));
+    }
+  }
+
+  const scriptSig = JSON.stringify(scripts.map((s) => `${s.id}:${s.title}:${s.sceneCount}`));
+  if (scriptSig !== lastSectionSigs.studioScripts) {
+    lastSectionSigs.studioScripts = scriptSig;
+    const prevVal = scriptSelect.value;
+    clearNode(scriptSelect);
+    for (const sc of scripts) {
+      const opt = document.createElement("option");
+      opt.value = sc.id;
+      const tag = sc.engine === "progression" ? "V3 Görsel" : "V2 Sim";
+      opt.textContent = `[${tag}] ${sc.title} (${sc.sceneCount} sahne)`;
+      scriptSelect.appendChild(opt);
+    }
+    if (prevVal && scripts.some((s) => s.id === prevVal)) {
+      scriptSelect.value = prevVal;
+    }
+  }
+
+  const sampleSig = JSON.stringify(samples.map((s) => `${s.name}:${s.sizeBytes}`));
+  if (sampleSig !== lastSectionSigs.studioSamples) {
+    lastSectionSigs.studioSamples = sampleSig;
+    const prevSample = sampleSelect.value;
+    clearNode(sampleSelect);
+    if (samples.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "— Ses kaydı yok (varsayılan yerel TTS) —";
+      sampleSelect.appendChild(opt);
+    } else {
+      for (const smp of samples) {
+        const opt = document.createElement("option");
+        opt.value = smp.name;
+        opt.textContent = `${smp.name} (${formatBytesTr(smp.sizeBytes)})`;
+        sampleSelect.appendChild(opt);
+      }
+      const noCloneOpt = document.createElement("option");
+      noCloneOpt.value = "";
+      noCloneOpt.textContent = "Varsayılan TTS (Ses klonu olmadan)";
+      sampleSelect.appendChild(noCloneOpt);
+      if (prevSample && samples.some((s) => s.name === prevSample)) {
+        sampleSelect.value = prevSample;
+      } else {
+        sampleSelect.value = samples[0].name;
+      }
+    }
+  }
+
+  uploadBtn.disabled = !controlsAllowed;
+  hfSaveBtn.disabled = !controlsAllowed;
+  genBtn.disabled = !controlsAllowed || isRunning || scripts.length === 0;
+  genBtn.textContent = isRunning ? "Video Üretiliyor..." : "Kendi Sesimle Video Oluştur ($0)";
+
+  const jobBox = document.getElementById("studio-job-box");
+  const jobBadge = document.getElementById("studio-job-badge");
+  const jobStatus = document.getElementById("studio-job-status");
+  const jobProgress = document.getElementById("studio-job-progress");
+  const jobLog = document.getElementById("studio-job-log");
+
+  const hasJobInfo = Boolean(studioActionNotice) || (job.status && job.status !== "idle");
+  jobBox.hidden = !hasJobInfo;
+
+  if (job.status === "running") {
+    jobBadge.className = "badge badge-warn";
+    jobBadge.textContent = "ÜRETİLİYOR";
+    jobProgress.hidden = false;
+    jobStatus.textContent = studioActionNotice || `${job.script} (${job.formats}) yerel olarak işleniyor...`;
+  } else if (job.status === "done") {
+    jobBadge.className = "badge badge-ok";
+    jobBadge.textContent = "TAMAMLANDI";
+    jobProgress.hidden = true;
+    jobStatus.textContent = studioActionNotice || `${job.script} hazır! Aşağıdaki "Onay Bekleyen Çıktılar" bölümünden izleyip onaylayabilirsiniz.`;
+  } else if (job.status === "error") {
+    jobBadge.className = "badge badge-err";
+    jobBadge.textContent = "HATA";
+    jobProgress.hidden = true;
+    jobStatus.textContent = studioActionNotice || `${job.script} üretimi hata ile durdu (kod: ${job.exitCode}).`;
+  } else {
+    jobBadge.className = "badge badge-ok";
+    jobBadge.textContent = "BİLGİ";
+    jobProgress.hidden = true;
+    jobStatus.textContent = studioActionNotice;
+  }
+
+  const logs = Array.isArray(job.logTail) ? job.logTail : [];
+  if (logs.length > 0 && job.status !== "idle") {
+    jobLog.hidden = false;
+    jobLog.textContent = logs.join("\n");
+    jobLog.scrollTop = jobLog.scrollHeight;
+  } else {
+    jobLog.hidden = true;
+    jobLog.textContent = "";
+  }
+
+  if (lastStudioJobStatus === "running" && job.status === "done") {
+    lastStagingSignature = null;
+  }
+  lastStudioJobStatus = job.status || "idle";
 }
 
 function isSafeMediaPath(url) {
@@ -402,7 +1264,7 @@ function renderStaging(data) {
   }
 
   section.hidden = false;
-  note.textContent = `${items.length} öğe • staging/pending_review/`;
+  note.textContent = `${items.length} öğe`;
 
   const sig = JSON.stringify({ project: data.activeProjectId, control: Boolean(data.controlEnabled), items });
   if (sig === lastStagingSignature) {
@@ -448,19 +1310,19 @@ function renderStaging(data) {
 
     const badges = el("div", "staging-badges");
     if (item.queued) {
-      badges.appendChild(el("span", "badge badge-warn", item.queuedDryRun ? "Kuyrukta (Dry-Run)" : "Kuyrukta (Yayınlanıyor)"));
+      badges.appendChild(el("span", "badge badge-warn", item.queuedDryRun ? "Kuyrukta (Dry-Run)" : "Kuyrukta"));
     } else {
       badges.appendChild(el("span", "badge badge-ok", "Onay Bekliyor"));
     }
     if (item.requiresAiDisclosure) {
-      badges.appendChild(el("span", "badge badge-warn", "AI Disclosure Gerekli"));
+      badges.appendChild(el("span", "badge badge-warn", "AI Disclosure"));
     }
     body.appendChild(badges);
 
     const dur = Number.isFinite(Number(item.durationSec)) ? `${Number(item.durationSec).toFixed(1)}s` : "—";
     const size = Number.isFinite(Number(item.sizeMb)) ? `${Number(item.sizeMb).toFixed(2)} MB` : "—";
     const cost = Number.isFinite(Number(item.costUsd)) ? `$${Number(item.costUsd).toFixed(2)}` : "$0.00";
-    body.appendChild(el("p", "staging-meta", `Süre: ${dur} • Boyut: ${size} • Maliyet: ${cost} • ID: ${item.id || "—"}`));
+    body.appendChild(el("p", "staging-meta", `${dur} · ${size} · ${cost}`));
 
     const pubStatus = item.publishStatus && typeof item.publishStatus === "object" ? item.publishStatus : {};
     const pubKeys = Object.keys(pubStatus);
@@ -550,17 +1412,16 @@ async function sendControlAction(endpoint, payload) {
   await fetchSnapshot();
 }
 
-function isVideoOrDialogActive() {
+function isBlockingDialogOrVideoActive() {
   const grid = document.getElementById("staging-grid");
   if (grid) {
     for (const v of grid.querySelectorAll("video")) {
       if (!v.paused && !v.ended) return true;
     }
   }
-  for (const dlg of document.querySelectorAll("dialog")) {
-    if (dlg.open) return true;
-  }
-  return false;
+  const stopDlg = document.getElementById("confirm-stop-dialog");
+  const approveDlg = document.getElementById("approve-publish-dialog");
+  return Boolean((stopDlg && stopDlg.open) || (approveDlg && approveDlg.open));
 }
 
 function updatePolling() {
@@ -570,29 +1431,57 @@ function updatePolling() {
   }
   if (document.getElementById("auto-refresh").checked) {
     pollTimer = setInterval(() => {
-      if (!isVideoOrDialogActive()) {
+      if (!isBlockingDialogOrVideoActive()) {
         fetchSnapshot();
       }
     }, POLL_INTERVAL_MS);
   }
 }
 
+function setupDialogClosedByFallback() {
+  if ("closedBy" in HTMLDialogElement.prototype) return;
+  const outside = (e, dlg) => {
+    const r = dlg.getBoundingClientRect();
+    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  };
+  for (const dlg of document.querySelectorAll('dialog[closedby="any"]')) {
+    let pressedOutside = false;
+    dlg.addEventListener("pointerdown", (e) => {
+      pressedOutside = outside(e, dlg);
+    });
+    dlg.addEventListener("pointerup", (e) => {
+      if (pressedOutside && outside(e, dlg)) dlg.close();
+    });
+  }
+}
+
 document.addEventListener("DOMContentLoaded", () => {
-  const dialog = document.getElementById("confirm-stop-dialog");
-  const reasonInput = document.getElementById("stop-reason-input");
+  setupDialogClosedByFallback();
+
+  const detailDialog = document.getElementById("detail-dialog");
+  detailDialog.addEventListener("close", () => {
+    detailDialog.returnValue = "";
+    openDetailContext = null;
+    lastDetailSignature = null;
+  });
+
+  document.getElementById("tile-tasks").addEventListener("click", () => openDetailDialog({ type: "tasks" }));
+  document.getElementById("tile-telemetry").addEventListener("click", () => openDetailDialog({ type: "telemetry" }));
+  document.getElementById("tile-audit").addEventListener("click", () => openDetailDialog({ type: "audit" }));
+  document.getElementById("tile-notes").addEventListener("click", () => openDetailDialog({ type: "notes" }));
 
   document.getElementById("refresh-btn").addEventListener("click", fetchSnapshot);
   document.getElementById("auto-refresh").addEventListener("change", updatePolling);
-  document.getElementById("errors-only").addEventListener("change", () => {
-    if (lastSnapshot) renderAudit(lastSnapshot.auditEntries);
-  });
   document.getElementById("reset-agent-filter").addEventListener("click", () => {
     selectedAgentId = null;
     if (lastSnapshot) {
       renderAgents(lastSnapshot.agents);
-      renderAudit(lastSnapshot.auditEntries);
+      renderSummaryHub(lastSnapshot);
     }
   });
+
+  const dialog = document.getElementById("confirm-stop-dialog");
+  const reasonInput = document.getElementById("stop-reason-input");
 
   document.getElementById("emergency-stop-btn").addEventListener("click", () => {
     reasonInput.value = "";
@@ -652,6 +1541,149 @@ document.addEventListener("DOMContentLoaded", () => {
       banner.textContent = `Yayın onayı gönderilemedi (${err.message}).`;
     }
   });
+
+  const voiceForm = document.getElementById("studio-voice-form");
+  const voiceInput = document.getElementById("studio-voice-input");
+  const uploadBtn = document.getElementById("studio-upload-btn");
+  if (voiceForm && voiceInput) {
+    voiceForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const file = voiceInput.files && voiceInput.files[0];
+      if (!file) {
+        studioActionNotice = "Lütfen önce bir ses dosyası seçin.";
+        if (lastSnapshot) renderStudio(lastSnapshot);
+        voiceInput.focus();
+        return;
+      }
+      if (file.size > 20 * 1024 * 1024) {
+        studioActionNotice = "Ses dosyası 20 MB sınırını aşıyor.";
+        if (lastSnapshot) renderStudio(lastSnapshot);
+        return;
+      }
+      uploadBtn.disabled = true;
+      studioActionNotice = `Ses yükleniyor: ${file.name}...`;
+      if (lastSnapshot) renderStudio(lastSnapshot);
+      try {
+        const qs = new URLSearchParams({
+          project: activeProjectId || "",
+          filename: file.name || "my_voice.m4a",
+        });
+        const resp = await fetch(`/api/studio/upload-voice?${qs.toString()}`, {
+          method: "POST",
+          headers: {
+            "Content-Type": file.type || "application/octet-stream",
+            "X-Mission-Control-Action": "1",
+          },
+          body: file,
+        });
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(payload.error || `HTTP ${resp.status}`);
+        }
+        voiceInput.value = "";
+        studioActionNotice = `Ses kaydedildi: ${payload.filename} (${formatBytesTr(payload.sizeBytes)}). Artık video üretebilirsiniz.`;
+        lastSectionSigs.studioSamples = null;
+        await fetchSnapshot();
+      } catch (err) {
+        studioActionNotice = `Ses yüklenemedi: ${err.message}`;
+        if (lastSnapshot) renderStudio(lastSnapshot);
+      } finally {
+        uploadBtn.disabled = false;
+      }
+    });
+  }
+
+  const hfToggle = document.getElementById("studio-hf-toggle");
+  const hfInput = document.getElementById("studio-hf-input");
+  const hfForm = document.getElementById("studio-hf-form");
+  const hfSaveBtn = document.getElementById("studio-hf-save-btn");
+  if (hfToggle && hfInput) {
+    hfToggle.addEventListener("click", () => {
+      const reveal = hfInput.type === "password";
+      hfInput.type = reveal ? "text" : "password";
+      hfToggle.setAttribute("aria-pressed", reveal ? "true" : "false");
+      hfToggle.textContent = reveal ? "Gizle" : "Göster";
+    });
+  }
+  if (hfForm && hfInput) {
+    hfForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const token = hfInput.value.trim();
+      if (!token) {
+        hfInput.focus();
+        return;
+      }
+      hfSaveBtn.disabled = true;
+      studioActionNotice = "HF token .env dosyasına kaydediliyor...";
+      if (lastSnapshot) renderStudio(lastSnapshot);
+      try {
+        const resp = await fetch("/api/studio/save-hf-token", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Mission-Control-Action": "1",
+          },
+          body: JSON.stringify({ projectId: activeProjectId, token }),
+        });
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(payload.error || `HTTP ${resp.status}`);
+        }
+        hfInput.value = "";
+        hfInput.type = "password";
+        if (hfToggle) {
+          hfToggle.setAttribute("aria-pressed", "false");
+          hfToggle.textContent = "Göster";
+        }
+        studioActionNotice = "HF token güvenle kaydedildi ✓";
+        await fetchSnapshot();
+      } catch (err) {
+        studioActionNotice = `HF token kaydedilemedi: ${err.message}`;
+        if (lastSnapshot) renderStudio(lastSnapshot);
+      } finally {
+        hfSaveBtn.disabled = false;
+      }
+    });
+  }
+
+  const genForm = document.getElementById("studio-generate-form");
+  const scriptSelect = document.getElementById("studio-script-select");
+  const sampleSelect = document.getElementById("studio-sample-select");
+  if (genForm) {
+    genForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const script = scriptSelect ? scriptSelect.value : "";
+      const voiceSample = sampleSelect ? sampleSelect.value : "";
+      const fmtChecked = genForm.querySelector('input[name="studio-format"]:checked');
+      const formats = fmtChecked ? fmtChecked.value : "16:9,9:16";
+      if (!script) return;
+      studioActionNotice = "";
+      try {
+        const resp = await fetch("/api/studio/generate", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Mission-Control-Action": "1",
+          },
+          body: JSON.stringify({
+            projectId: activeProjectId,
+            script,
+            voiceSample,
+            formats,
+            useVoiceClone: Boolean(voiceSample),
+          }),
+        });
+        const payload = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          throw new Error(payload.error || `HTTP ${resp.status}`);
+        }
+        await fetchSnapshot();
+      } catch (err) {
+        studioActionNotice = `Video başlatılamadı: ${err.message}`;
+        if (lastSnapshot) renderStudio(lastSnapshot);
+      }
+    });
+  }
 
   fetchSnapshot();
   updatePolling();

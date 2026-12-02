@@ -8,12 +8,13 @@ Projelerinizde çalışan ajanları ve alt-ajanları **proje bazlı sekmelerle**
 - **Ajan Bazlı İzleme:** `loop_state.json` içindeki `agents` haritası sayesinde ana ajanı ve paralel alt-ajanları (`primary` / `readonly_subagent`) ayrı satırlarda gösterir; tek tıkla logları ajana göre süzer.
 - **Staging Medya Önizleme (`--enable-staging-media`, isteğe bağlı):** Seçili projenin `staging/pending_review/` altındaki MP4 ve önizleme karelerini HTTP `Range` (`206 Partial Content`) desteğiyle mobilden güvenli ve salt-okunur izletir (varsayılan kapalı, `img-src 'none'` / `media-src 'none'`).
 - **Acil Durdurma / Devam Et (`--enable-control`):** Onay penceresi (`<dialog>`) üzerinden `.autonomous-state/emergency_stop.flag` yazar. Ajanın bir sonraki araç (`PreToolUse`) ve model (`PreInvocation`) çağrısı anında durdurulur; ajan bu bayrağı silemez.
+- **Opsiyonel Video Studio Eklentisi (`--enable-studio`, varsayılan kapalı):** Proje-özel video üretim/staging onay uç noktalarını (`studio_addon.py`) yalnızca açıkça istendiğinde yükler; `--enable-control` ile birbirinden ayrıştırılmıştır.
 
 ## Başlatma
 
 ### Salt-Okunur Mod (Varsayılan)
 ```powershell
-python -I -B -X utf8 tools/mission-control/server.py --project C:\Users\Nesli\Belgeler\clones\good4 --port 8765
+python -I -B -X utf8 tools/mission-control/server.py --project <TARGET_PROJECT_PATH> --port 8765
 ```
 
 ### Dinamik Proje Listesi + Staging Önizleme + Acil Durdurma + Tailscale Serve (Mobilden Takip)
@@ -21,7 +22,7 @@ python -I -B -X utf8 tools/mission-control/server.py --project C:\Users\Nesli\Be
 python -I -B -X utf8 tools/mission-control/server.py `
   --projects-config tools/mission-control/projects.local.json `
   --port 8765 `
-  --allowed-host desktop-ou0jask.tailfa5ffc.ts.net `
+  --allowed-host <YOUR_TAILNET_HOST>.ts.net `
   --enable-control `
   --enable-staging-media
 ```

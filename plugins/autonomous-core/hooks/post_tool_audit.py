@@ -32,12 +32,21 @@ def _load_common() -> Any:
 
 COMMON = _load_common()
 
-MUTATING_OR_EXEC_TOOLS = frozenset(
+EXEC_TOOL_NAMES = frozenset(
     {
         "run_command",
         "bash",
         "execute_command",
         "shell",
+        "terminal",
+        "run_shell_command",
+        "powershell",
+        "cmd",
+    }
+)
+
+MUTATING_OR_EXEC_TOOLS = EXEC_TOOL_NAMES | frozenset(
+    {
         "write_file",
         "edit_file",
         "write_to_file",
@@ -46,21 +55,68 @@ MUTATING_OR_EXEC_TOOLS = frozenset(
         "write",
         "edit",
         "multiedit",
+        "notebookedit",
+        "create_file",
         "delete_file",
         "patch_file",
+        "apply_patch",
     }
 )
 
 VERIFICATION_CMD_PATTERN = re.compile(
-    r"(?i)^\s*(?:pytest|python(?:\s+-I\s+-B\s+-X\s+utf8)?\s+-m\s+(?:unittest|pytest|py_compile)|python3\s+-m\s+(?:unittest|pytest|py_compile)|npm\s+(?:test|run\s+(?:test|lint|typecheck|build|check))|tsc\s+--noemit|ruff\s+check|flake8|mypy|go\s+(?:test|vet)|cargo\s+(?:test|check)|dotnet\s+(?:test|build))\b"
+    r"(?i)^\s*(?:"
+    r"pytest"
+    r"|(?:(?:\.venv[\\/](?:Scripts[\\/]python(?:\.exe)?|bin[\\/]python3?)|python3?(?:\.exe)?)(?:\s+-I\s+-B\s+-X\s+utf8)?\s+-m\s+(?:unittest|pytest|py_compile))"
+    r"|npm\s+(?:--prefix\s+\S+\s+)?(?:test|run\s+(?:test|lint|typecheck|build|check)\b)"
+    r"|node\s+--test\b"
+    r"|(?:\.[\\/])?gradlew(?:\.bat)?\s+(?:test|check)\b"
+    r"|(?:flutter|dart)\s+(?:test|analyze)\b"
+    r"|tsc\s+--noemit|ruff\s+check|flake8|mypy|go\s+(?:test|vet)|cargo\s+(?:test|check)|dotnet\s+(?:test|build)"
+    r")\b"
 )
+
+
+def _matches_verification_cmd(cmd_text: str, policy: dict[str, Any]) -> bool:
+    if not cmd_text:
+        return False
+    if VERIFICATION_CMD_PATTERN.search(cmd_text):
+        return True
+    stripped = cmd_text.strip().casefold()
+    for pref in policy.get("verificationCommandPrefixes", []):
+        if isinstance(pref, str):
+            p = pref.strip().casefold()
+            if p and (stripped == p or stripped.startswith(p + " ") or stripped.startswith(p + "\t")):
+                return True
+    return False
+
+
+SKILL_PATH_RE = re.compile(r"(?:^|[\\/])skills[\\/]([a-z0-9-]+)[\\/]SKILL\.md$", re.IGNORECASE)
+
+
+def _detect_skill_context(tool_name: str, args: dict[str, Any], payload: dict[str, Any]) -> tuple[str, str]:
+    """Detect active skill name & trigger mode without storing raw prompts or contents."""
+    tool_call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    raw_skill = payload.get("skillName") or tool_call.get("skillName") or ""
+    if isinstance(raw_skill, str) and raw_skill.strip():
+        raw_trig = payload.get("skillTrigger") or tool_call.get("skillTrigger") or "explicit"
+        trig = str(raw_trig).strip()[:32] if isinstance(raw_trig, str) and raw_trig.strip() else "explicit"
+        return COMMON.redact_secrets(raw_skill.strip())[:64], trig
+
+    if tool_name.lower() in ("read_file", "view_file", "read"):
+        for key in ("Path", "path", "TargetFile", "AbsolutePath", "file_path", "filePath"):
+            val = args.get(key)
+            if isinstance(val, str) and val:
+                m = SKILL_PATH_RE.search(val.strip())
+                if m:
+                    return m.group(1).lower()[:64], "skill_read"
+    return "", ""
 
 
 def _summarize_args_redacted(tool_name: str, args: dict[str, Any]) -> str:
     """Create a short, secret-redacted summary without storing raw file contents (RT-07)."""
     low = tool_name.lower()
-    if low in ("run_command", "bash", "execute_command", "shell"):
-        cmd = str(args.get("CommandLine") or args.get("command") or "")
+    if low in EXEC_TOOL_NAMES:
+        cmd = str(args.get("CommandLine") or args.get("command") or args.get("cmd") or "")
         return COMMON.redact_secrets(cmd)[:200]
     for key in ("Path", "path", "TargetFile", "AbsolutePath", "file_path", "DirectoryPath"):
         val = args.get(key)
@@ -88,16 +144,20 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
     has_error = bool(raw_error.strip())
 
     git_head = COMMON.get_git_head_sha(workspace)
+    tree_fp = COMMON.get_git_tree_fingerprint(workspace)
     args_hash = COMMON.canonical_args_hash(args)
     summary = _summarize_args_redacted(tool_name, args)
     redacted_error = COMMON.redact_secrets(raw_error)[:240] if has_error else ""
     norm_err_hash = COMMON.normalize_error_signature(raw_error) if has_error else ""
+    active_skill, skill_trigger = _detect_skill_context(tool_name, args, payload)
+    raw_dur = payload.get("durationMs") if payload.get("durationMs") is not None else tool_call.get("durationMs")
+    duration_ms = int(raw_dur) if isinstance(raw_dur, (int, float)) and not isinstance(raw_dur, bool) and raw_dur >= 0 else None
     now_ts = time.time()
 
     cb_cfg = policy.get("circuitBreaker", {})
     max_audit_bytes = int(cb_cfg.get("maxAuditBytes", COMMON.DEFAULT_MAX_STDIN_BYTES))
 
-    audit_entry = {
+    audit_entry: dict[str, Any] = {
         "timestamp": COMMON.utc_now_iso(),
         "conversationId": conversation_id,
         "agentRole": agent_role,
@@ -110,13 +170,16 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
         "error": redacted_error,
         "normalizedErrorHash": norm_err_hash,
     }
+    if active_skill:
+        audit_entry["activeSkill"] = active_skill
+        audit_entry["skillTrigger"] = skill_trigger
+    if duration_ms is not None:
+        audit_entry["durationMs"] = duration_ms
     COMMON.append_audit_record(workspace, audit_entry, max_bytes=max_audit_bytes)
 
     is_mutating = tool_name.lower() in MUTATING_OR_EXEC_TOOLS
-    cmd_text = str(args.get("CommandLine") or args.get("command") or "")
-    is_verification_cmd = (tool_name.lower() in ("run_command", "bash", "execute_command", "shell")) and bool(
-        VERIFICATION_CMD_PATTERN.search(cmd_text)
-    )
+    cmd_text = str(args.get("CommandLine") or args.get("command") or args.get("cmd") or "")
+    is_verification_cmd = (tool_name.lower() in EXEC_TOOL_NAMES) and _matches_verification_cmd(cmd_text, policy)
 
     def _new_agent_bucket() -> dict[str, Any]:
         return {
@@ -126,6 +189,8 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
             "startedAt": now_ts,
             "updatedAt": now_ts,
             "lastGitHeadSha": git_head,
+            "lastTreeFingerprint": tree_fp,
+            "noProgressIterations": 0,
             "lastTool": tool_name,
             "lastSummary": summary,
             "lastStatus": "error" if has_error else "ok",
@@ -138,6 +203,8 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
             "idempotencyLedger": {},
             "duplicateReplayCount": 0,
             "totalCalls": 0,
+            "lastSkill": "",
+            "skillInvocations": {},
         }
 
     def _update_bucket(bucket: dict[str, Any]) -> dict[str, Any]:
@@ -148,6 +215,14 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
         bucket["lastSummary"] = summary
         bucket["lastStatus"] = "error" if has_error else "ok"
         bucket["totalCalls"] = int(bucket.get("totalCalls", 0)) + 1
+        if active_skill:
+            bucket["lastSkill"] = active_skill
+            scounts = dict(bucket.get("skillInvocations", {}))
+            scounts[active_skill] = int(scounts.get(active_skill, 0)) + 1
+            if len(scounts) > 30:
+                top_skills = sorted(scounts.items(), key=lambda kv: kv[1], reverse=True)[:30]
+                scounts = dict(top_skills)
+            bucket["skillInvocations"] = scounts
 
         recent = [t for t in bucket.get("recentCallTimestamps", []) if isinstance(t, (int, float)) and now_ts - t <= 60.0]
         recent.append(now_ts)
@@ -166,6 +241,15 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
         bucket["errorHashCounts"] = err_counts
 
         if is_mutating:
+            prev_fp = bucket.get("lastTreeFingerprint")
+            if is_verification_cmd and not has_error:
+                bucket["noProgressIterations"] = 0
+            elif isinstance(prev_fp, str) and prev_fp == tree_fp and not has_error:
+                bucket["noProgressIterations"] = int(bucket.get("noProgressIterations", 0)) + 1
+            elif isinstance(prev_fp, str) and prev_fp != tree_fp:
+                bucket["noProgressIterations"] = 0
+            bucket["lastTreeFingerprint"] = tree_fp
+
             ledger = dict(bucket.get("idempotencyLedger", {}))
             action_key = f"{git_head}:{tool_name.lower()}:{args_hash}"
             prev = ledger.get(action_key)
@@ -206,6 +290,7 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
             passes.append(
                 {
                     "gitHeadSha": git_head,
+                    "treeFingerprint": tree_fp,
                     "commandHash": args_hash,
                     "summary": summary,
                     "timestamp": COMMON.utc_now_iso(),
@@ -213,10 +298,22 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
             )
             passes = passes[-30:]
 
-        # Keep top-level fields synced with the currently executing agent for compatibility
+        # Keep top-level fields synced without erasing other agents' trips or stopContinuations
         synced = dict(updated_bucket)
         synced["agents"] = agents
         synced["verifiedPasses"] = passes
+        tripped_agents = [
+            cid for cid, b in agents.items() if isinstance(b, dict) and b.get("tripped") is True
+        ]
+        synced["tripped"] = bool(tripped_agents)
+        synced["trippedAgents"] = tripped_agents
+        if tripped_agents and not synced.get("tripReason"):
+            first_tripped = agents.get(tripped_agents[0], {})
+            synced["tripReason"] = str(first_tripped.get("tripReason") or "")
+        synced["stopContinuations"] = max(
+            (int(b.get("stopContinuations", 0)) for b in agents.values() if isinstance(b, dict)),
+            default=0,
+        )
         return synced
 
     COMMON.locked_state_update(workspace, _update)
@@ -230,9 +327,11 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         policy_path = Path(args.policy) if args.policy else None
-        policy = COMMON.load_policy(policy_path)
-        max_bytes = int(policy.get("maxStdinBytes", COMMON.DEFAULT_MAX_STDIN_BYTES))
+        base_policy = COMMON.load_policy(policy_path)
+        max_bytes = int(base_policy.get("maxStdinBytes", COMMON.DEFAULT_MAX_STDIN_BYTES))
         payload = COMMON.read_bounded_json_stdin(max_bytes=max_bytes)
+        ws = COMMON.get_primary_workspace(payload)
+        policy = COMMON.apply_project_policy_override(base_policy, ws)
         process_post_tool(payload, policy)
     except BaseException as exc:
         safe_err = COMMON.redact_secrets(f"{type(exc).__name__}: {exc}")[:200]

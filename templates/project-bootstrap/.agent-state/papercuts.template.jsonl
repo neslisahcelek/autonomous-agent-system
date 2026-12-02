@@ -1,0 +1,1 @@
+{"timestamp":"2026-01-01T00:00:00Z","skill":"autonomous-task-loop","symptom":"Example friction entry","tried":"Ran command with documented flag","expected":"Flag accepted cleanly","actual":"CLI rejected flag with exit code 2","suggested_fix":"Update skill command flag or script wrapper"}

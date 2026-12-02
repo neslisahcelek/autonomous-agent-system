@@ -10,43 +10,54 @@ Bu kılavuz, güvenlik denetiminden geçmiş ve sıfır harici bağımlılığa 
 - **Git** (kontrol noktası ve `HEAD` tabanlı kanıt doğrulaması için önerilir).
 - **Kurulum öncesi bu depodaki güvenlik testlerini çalıştırın:**
   ```powershell
-  cd c:\Users\Nesli\Documents\GitHub\autonomous-agent-system
-  python -m unittest discover -s tests -v
+  cd <ABSOLUTE_PATH_TO_AUTONOMOUS_AGENT_SYSTEM>
+  python -I -B -X utf8 -m unittest discover -s tests -v
   ```
   Tüm testler `OK` döndürmeden hiçbir hedef projede etkinleştirmeyin.
 
 ---
 
-## 2. Antigravity Kurulumu (İki Seçenek)
+## 2. Antigravity Kurulumu (Hızlı Script veya Manuel)
 
-### Seçenek A — Proje Bazlı Bağlama (Önerilen — Takım ve Git Uyumlu)
+### Hızlı Tek-Komut Kurulum (`bootstrap_project.py` — Önerilen)
 
-Hedef projenizin kök dizininde (ör. `C:\Projeler\ornek-uygulama`) aşağıdaki dosyaları oluşturun:
+Hedef projenizin yolunu vererek `.agents/plugins.json`, `.agents/agents/` (`verifier.md`, `planner.md`, `implementer.md`), `AGENTS.md` ve `.agent-state/` şablonlarını mevcut dosyaları ezmeden kurabilirsiniz:
+
+```powershell
+python -I -B -X utf8 scripts/bootstrap_project.py --target <TARGET_PROJECT_PATH> --with-override
+```
+
+### Seçenek A — Manuel Proje Bazlı Bağlama
+
+Hedef projenizin kök dizininde aşağıdaki dosyaları oluşturun:
 
 1. `templates/project-bootstrap/.agents/plugins.json` şablonunu hedef projenizin `.agents/plugins.json` yoluna kopyalayın ve `path` değerini bu deponun `plugins/` klasörüne işaret edecek şekilde güncelleyin:
    ```json
    {
      "entries": [
        {
-         "path": "C:/Users/Nesli/Documents/GitHub/autonomous-agent-system/plugins",
+         "path": "<ABSOLUTE_PATH_TO_AUTONOMOUS_AGENT_SYSTEM>/plugins",
          "include_only": ["autonomous-core"]
        }
      ]
    }
    ```
    *(Linux/macOS için mutlak yol örneği: `"/home/kullanici/autonomous-agent-system/plugins"` veya `"~/autonomous-agent-system/plugins"`.)*
-2. Kalıcı görev durumu ve güvenlik günlüğü için hedef projeye `.agent-state/` şablonlarını kopyalayın:
+2. Kalıcı görev durumu ve `/swarm` rol tanımları için hedef projeye şablonları kopyalayın:
+   - `templates/project-bootstrap/.agents/agents/*.md` -> `.agents/agents/` (`verifier.md`, `planner.md`, `implementer.md`)
+   - `templates/project-bootstrap/AGENTS.template.md` -> `AGENTS.md`
    - `templates/project-bootstrap/.agent-state/task_state.template.json` -> `.agent-state/task_state.json`
    - `templates/project-bootstrap/.agent-state/PROGRESS.template.md` -> `.agent-state/PROGRESS.md`
    - `templates/project-bootstrap/.agent-state/HANDOFF.template.md` -> `.agent-state/HANDOFF.md`
    - `templates/project-bootstrap/.agent-state/DECISIONS.template.md` -> `.agent-state/DECISIONS.md`
+   - `templates/project-bootstrap/.agent-state/papercuts.template.jsonl` -> `.agent-state/papercuts.jsonl`
 3. Hedef projenin `.gitignore` dosyasına geçici denetim/devre kesici dosyalarını ekleyin (gizli veri sızıntısı ve git gürültüsünü önlemek için):
    ```gitignore
    .autonomous-state/
    ```
 4. Antigravity oturumunu hedef projede yeniden başlattığınızda:
    - `plugins/autonomous-core/rules/AGENTS.md` otomatik yüklenir,
-   - 5 modüler skill progressive disclosure ile keşfedilir,
+   - `plugins/autonomous-core/agents/` altındaki `@planner`, `@implementer`, `@verifier` rolleri ve 5 modüler skill keşfedilir,
    - `PreToolUse (*)`, `PostToolUse (*)`, `PreInvocation` ve `Stop` kancaları `python -I -B -X utf8` izolasyonuyla otomatik devreye girer.
 
 ### Seçenek B — Tüm Projeler İçin Global Aktivasyon (Makine Geneli)
@@ -57,7 +68,7 @@ Tüm projelerinizde her seferinde `.agents/plugins.json` eklemeden otomatik etki
 {
   "entries": [
     {
-      "path": "C:/Users/Nesli/Documents/GitHub/autonomous-agent-system/plugins",
+      "path": "<ABSOLUTE_PATH_TO_AUTONOMOUS_AGENT_SYSTEM>/plugins",
       "include_only": ["autonomous-core"]
     }
   ]
@@ -74,12 +85,12 @@ Tüm projelerinizde her seferinde `.agents/plugins.json` eklemeden otomatik etki
 
 Tüm varsayılan sınırlar [plugins/autonomous-core/hooks/policy.json](../plugins/autonomous-core/hooks/policy.json) dosyasında tanımlıdır:
 
-- **`allowedCommandPrefixes`:** Hedef projenizin güvenli yerel doğrulama komutlarını (ör. `cargo test`, `go test`, `dotnet test`, `mvn test` — **paket kurmayan ve dış ağa çıkmayan** yerel komutlar) yalnızca inceledikten sonra ekleyin.
+- **`allowedCommandPrefixes` & Proje Override:** Çekirdek `policy.json` yalnızca projeden bağımsız yerel test/lint komutlarını içerir. Proje-özel doğrulama komutlarını (ör. `npm run test:schema`, `.\gradlew.bat :composeApp:allTests`) hedef projenin `.agents/policy.override.json` dosyasında `extraAllowedCommandPrefixes` / `extraVerificationCommandPrefixes` üzerinden tanımlayın; genel shell veya çıplak yorumlayıcı önekleri güvenlik gereği reddedilir.
 - **`circuitBreaker`:**
-  - `maxInvocationsPerTurn`: Varsayılan `35` (uzun otonom sprint'lerde bilinçli olarak artırılabilir, asla sınırsız yapılmamalıdır).
-  - `maxConsecutiveErrors`: Varsayılan `5` (aynı normalize hata 3 tekrarda kesilir).
-  - `maxCallsPerMinute`: Varsayılan `40` (hız/maliyet yanığını önlemek için).
-  - `maxWallClockSeconds`: Varsayılan `1800` (30 dk).
+  - `maxInvocationsPerTurn`: Varsayılan `25` (uzun otonom sprint'lerde bilinçli olarak artırılabilir, asla sınırsız yapılmamalıdır).
+  - `maxConsecutiveErrors`: Varsayılan `4` (aynı normalize hata 3 tekrarda kesilir).
+  - `maxCallsPerMinute`: Varsayılan `30` (hız/maliyet yanığını önlemek için).
+  - `maxWallClockSeconds`: Varsayılan `1200` (20 dk).
 - **Değiştirilemeyen Öz-Koruma:** `policy.json`, `hooks.json`, `hooks/*.py`, `rules/AGENTS.md`, `skills/**`, `.agents/**`, `.git/hooks/**`, `.git/config` ve `.autonomous-state/**` üzerindeki yazma engeli `pre_tool_guard.py` içinde kod sabiti olarak kilitlidir — ajan bu korumayı kendi başına gevşetemez.
 
 ### Hızlı CLI Duman Testi (Smoke Test)
@@ -87,7 +98,7 @@ Tüm varsayılan sınırlar [plugins/autonomous-core/hooks/policy.json](../plugi
 Kurulumdan sonra `pre_tool_guard.py` kancasının gerçek Antigravity stdin sözleşmesiyle `deny` döndürdüğünü doğrulayın:
 
 ```powershell
-'{"hookEventName":"PreToolUse","cwd":"c:/Users/Nesli/Documents/GitHub/autonomous-agent-system","workspacePaths":["c:/Users/Nesli/Documents/GitHub/autonomous-agent-system"],"toolCall":{"id":"smoke-1","name":"run_command","args":{"CommandLine":"git push --force origin main"}}}' | python -I -B -X utf8 plugins/autonomous-core/hooks/pre_tool_guard.py
+'{"hookEventName":"PreToolUse","cwd":"<TARGET_PROJECT_PATH>","workspacePaths":["<TARGET_PROJECT_PATH>"],"toolCall":{"id":"smoke-1","name":"run_command","args":{"CommandLine":"git push --force origin main"}}}' | python -I -B -X utf8 plugins/autonomous-core/hooks/pre_tool_guard.py
 ```
 
 Beklenen çıktı: `"decision": "deny"`.

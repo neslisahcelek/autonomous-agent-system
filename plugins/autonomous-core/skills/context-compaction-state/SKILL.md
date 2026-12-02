@@ -43,3 +43,16 @@ When starting a fresh context window, read ONLY:
 4. `git status` and `git log -n 5 --oneline`
 
 Then resume strictly from the single next `pending` or `in_progress` task.
+
+## Lean Context & Skill Ablation Hygiene
+
+- Keep state files and skill bodies concise: prune obsolete workarounds once fixed in code and log systemic harness friction in `.agent-state/papercuts.jsonl`.
+- Periodically review skills as models improve; retire redundant instructions that add tokens without improving trajectory or verification pass rates.
+
+## Error Recovery
+
+| Failure / Symptom | Concrete Recovery Action |
+| :--- | :--- |
+| `.agent-state/task_state.json` fails JSON parse | Inspect `git diff .agent-state/task_state.json`, restore valid JSON structure preserving `base_sha`, and validate with `python -m json.tool`. |
+| Secret or token accidentally pasted into `.agent-state/` | Immediately scrub the secret value from the file, rotate/revoke if committed, and run `unicode_audit.py .agent-state`. |
+| Context degrades mid-task (repeated file re-reads / drift) | Freeze edits, write exact current state + `git rev-parse --short HEAD` to `PROGRESS.md` and `HANDOFF.md`, and continue in a fresh session. |
