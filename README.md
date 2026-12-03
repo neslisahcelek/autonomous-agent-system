@@ -20,7 +20,7 @@ autonomous-agent-system/
 │   └── autonomous-core/                       # Antigravity-native, projeden bağımsız çekirdek eklenti
 │       ├── plugin.json                        # Eklenti manifesti
 │       ├── hooks.json                         # PreToolUse (*), PostToolUse (*), PreInvocation, Stop kancaları (python -I -B -X utf8)
-│       ├── agents/                            # Native swarm rolleri (@planner, @implementer, @verifier)
+│       ├── agents/                            # Native roller (@planner, @implementer, @verifier, @skill-curator)
 │       ├── rules/
 │       │   └── AGENTS.md                      # Özlü Zero-Trust otonom çalışma anayasası (<120 satır, <24 KB)
 │       ├── hooks/
@@ -35,8 +35,13 @@ autonomous-agent-system/
 │           ├── self-verification-gate/        # Kanıt-temelli doğrulama (PASS / FAIL / INCONCLUSIVE)
 │           ├── security-review-gate/          # Bağımlılık/skill/MCP öncesi Zero-Trust tarama + Unicode denetçi scripti
 │           └── context-compaction-state/      # Context rot önleme ve dosya tabanlı kalıcı durum yönetimi
+├── skill-packs/                               # İsteğe bağlı (opt-in) teknoloji skill paketleri (android, compose)
+│   ├── README.md                              # 3 katmanlı skill mimarisi (core vs skill-packs vs proje içi)
+│   ├── android/                               # Kotlin + Android (Gradle, Lifecycle, Coroutines, güvenlik, test)
+│   └── compose/                               # Jetpack Compose (UDF, recomposition, side-effect, UI test)
 ├── scripts/
-│   └── bootstrap_project.py                   # Sıfır bağımlılıklı tek-komut hedef proje kurulum scripti
+│   ├── bootstrap_project.py                   # Sıfır bağımlılıklı tek-komut kurulum (Antigravity + otomatik GitHub Copilot + --stack)
+│   └── promote_skill.py                       # @skill-curator taslaklarını lint + güvenlik taramasından geçirip terfi ettiren araç
 ├── templates/
 │   ├── project-bootstrap/                     # Hedef projeye kopyalanabilir .agents/ ve .agent-state/ başlangıç şablonları
 │   ├── universal/                             # Claude Code, Cursor, Codex ve güvenli MCP adaptör şablonları
@@ -96,8 +101,22 @@ flowchart TB
    - Etkileşimli mimari sunum (tarayıcıda doğrudan açılır): [docs/system-architecture-presentation.html](docs/system-architecture-presentation.html)
    - Detaylı bulgular ve topluluk vakaları: [docs/research-report.md](docs/research-report.md)
    - 46 adayın denetim tablosu ve reddedilen 22 bileşen: [docs/security-audit-ledger.md](docs/security-audit-ledger.md)
-3. **Herhangi Bir Projenize Tek Komutla Kurun:**
-   ```powershell
-   python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE_YOLU>
-   ```
+3. **Herhangi Bir Projenize Tek Komutla Kurun (`--runtime` ile ortam seçin):**
+   - **Sadece GitHub Copilot / CLI projesi için** (yalnızca `.github/` + `AGENTS.md` + `.agent-state/` üretir):
+     ```powershell
+     python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE_YOLU> --runtime copilot --stack android --stack compose
+     ```
+   - **Sadece Antigravity projesi için** (yalnızca `.agents/` + `AGENTS.md` + `.agent-state/` üretir):
+     ```powershell
+     python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE_YOLU> --runtime antigravity --stack android --stack compose
+     ```
+   - **Her iki ortamı birden destekleyen ekip reposu için** (`--runtime both`, varsayılan):
+     ```powershell
+     python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE_YOLU> --stack android --stack compose
+     ```
+   - Mevcut teknoloji paketlerini listelemek için `--list-stacks` kullanılabilir.
+   - `@skill-curator` ile `.agent-state/skill-drafts/<ad>/` altına taslaklanan proje skill'lerini doğrulayıp etkinleştirmek için:
+     ```powershell
+     python -I -B -X utf8 scripts/promote_skill.py --draft <HEDEF_PROJE>\.agent-state\skill-drafts\<ad> --target <HEDEF_PROJE>
+     ```
    - Adım adım Antigravity, Claude Code, Cursor, Codex ve WSL2/DevContainer kurulum talimatları: [docs/setup-guide.md](docs/setup-guide.md)

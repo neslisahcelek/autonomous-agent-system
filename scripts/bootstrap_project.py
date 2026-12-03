@@ -1,7 +1,10 @@
 """Zero-dependency single-command bootstrapper for wiring autonomous-core into a target project.
 
+Generates Antigravity (`.agents/`) and GitHub Copilot (`.github/`) artifacts automatically
+so every bootstrapped project works seamlessly in both Antigravity and GitHub Copilot / CLI.
+
 Usage:
-    python -I -B -X utf8 scripts/bootstrap_project.py --target <project_dir> [--with-override] [--force]
+    python -I -B -X utf8 scripts/bootstrap_project.py --target <project_dir> [--stack android --stack compose] [--with-override] [--no-copilot] [--force]
 """
 
 from __future__ import annotations
@@ -11,6 +14,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sys
 from typing import Any
@@ -19,6 +23,9 @@ from typing import Any
 REPO_ROOT = Path(__file__).resolve().parent.parent
 COMMON_PATH = REPO_ROOT / "plugins" / "autonomous-core" / "hooks" / "common.py"
 BOOTSTRAP_TEMPLATES = REPO_ROOT / "templates" / "project-bootstrap"
+CORE_SKILLS_DIR = REPO_ROOT / "plugins" / "autonomous-core" / "skills"
+SKILL_PACKS_DIR = REPO_ROOT / "skill-packs"
+SKIP_COPY_DIRS = frozenset({"__pycache__", ".pytest_cache"})
 
 
 def _load_common() -> Any:
@@ -33,15 +40,106 @@ def _load_common() -> Any:
 COMMON = _load_common()
 
 
+def list_available_stacks() -> list[str]:
+    if not SKILL_PACKS_DIR.is_dir():
+        return []
+    return sorted(
+        p.name
+        for p in SKILL_PACKS_DIR.iterdir()
+        if p.is_dir() and (p / "SKILL.md").is_file()
+    )
+
+
+def _convert_agent_to_copilot_md(agent_text: str) -> str:
+    """Convert an Antigravity agent markdown file into a clean GitHub Copilot `.agent.md` file."""
+    m = re.match(r"^---\r?\n([\s\S]*?)\r?\n---\r?\n?", agent_text)
+    if not m:
+        return agent_text
+    fm = m.group(1)
+    body = agent_text[m.end() :]
+
+    name_m = re.search(r"^name:\s*(.+)$", fm, re.MULTILINE)
+    agent_name = name_m.group(1).strip().strip("'\"") if name_m else "agent"
+
+    desc_lines: list[str] = []
+    fm_lines = fm.splitlines()
+    for idx, line in enumerate(fm_lines):
+        dm = re.match(r"^description:\s*(.*)$", line)
+        if not dm:
+            continue
+        first = dm.group(1).strip()
+        if first in (">-", ">", "|-", "|"):
+            for cont in fm_lines[idx + 1 :]:
+                if cont.startswith((" ", "\t")) or not cont.strip():
+                    desc_lines.append(cont.strip())
+                else:
+                    break
+        else:
+            desc_lines.append(first.strip("'\""))
+        break
+    description = " ".join(p for p in desc_lines if p) or f"Autonomous {agent_name} role."
+
+    header = (
+        "---\n"
+        f"name: {agent_name}\n"
+        f"description: {json.dumps(description, ensure_ascii=True)}\n"
+        "---\n\n"
+    )
+    return header + body.lstrip("\r\n")
+
+
+def _build_copilot_instructions(stacks: list[str], stacks_dir: str) -> str:
+    stack_note = (
+        f"- Active tech-stack skills in `{stacks_dir}`: {', '.join(f'`{s}`' for s in stacks)}\n"
+        if stacks
+        else ""
+    )
+    return (
+        "# GitHub Copilot Repository Instructions\n\n"
+        "Follow `AGENTS.md` at the repository root as the authoritative engineering and Zero-Trust constitution.\n\n"
+        "## Workflow & Safety Rules\n"
+        "- Track active milestones and tasks in `.agent-state/task_state.json` and handoff notes in `.agent-state/PROGRESS.md`.\n"
+        "- Use the custom agents in `.github/agents/` (`planner`, `implementer`, `verifier`, `skill-curator`) for role separation.\n"
+        f"- Core workflow skills live in `.github/skills/`; tech-stack skills live in `{stacks_dir}`.\n"
+        f"{stack_note}"
+        "- Never claim completion without deterministic verification (`exit_code == 0` on tests/linters).\n"
+        "- Never write directly to `.agents/skills/` or `.github/skills/`; draft new skills under `.agent-state/skill-drafts/<name>/` for human review and promotion.\n"
+    )
+
+
 def bootstrap_project(
     target_dir: Path,
     with_override: bool = False,
     force: bool = False,
-) -> dict[str, list[str]]:
-    """Install `.agents/`, `AGENTS.md`, and `.agent-state/` templates into `target_dir` safely."""
+    stacks: list[str] | None = None,
+    runtime: str = "both",
+    with_copilot: bool | None = None,
+) -> dict[str, Any]:
+    """Install Antigravity (`.agents/`), GitHub Copilot (`.github/`), or both, plus `AGENTS.md` and `.agent-state/`."""
+    if with_copilot is False:
+        runtime = "antigravity"
+    if runtime not in ("both", "antigravity", "copilot"):
+        raise ValueError(f"Unsupported runtime `{runtime}`. Use one of: both, antigravity, copilot.")
+
+    enable_antigravity = runtime in ("both", "antigravity")
+    enable_copilot = runtime in ("both", "copilot")
+
     resolved_target = Path(os.path.realpath(str(target_dir)))
     if not resolved_target.is_dir() or COMMON.is_reparse_or_symlink_path(resolved_target):
         raise ValueError(f"Target must be an existing non-symlink directory: {target_dir}")
+
+    available_stacks = list_available_stacks()
+    selected_stacks: list[str] = []
+    for raw_stack in stacks or []:
+        stack = raw_stack.strip().lower()
+        if not stack:
+            continue
+        if stack not in available_stacks:
+            raise ValueError(
+                f"Unknown skill stack `{stack}`. Available stacks: {', '.join(available_stacks) or '(none)'}"
+            )
+        if stack not in selected_stacks:
+            selected_stacks.append(stack)
 
     created: list[str] = []
     skipped: list[str] = []
@@ -68,29 +166,62 @@ def bootstrap_project(
         shutil.copyfile(src, dest)
         created.append(rel)
 
-    plugins_cfg = {
-        "entries": [
-            {
-                "path": (REPO_ROOT / "plugins").as_posix(),
-                "include_only": ["autonomous-core"],
-            }
-        ]
-    }
-    _write_text_safe(
-        resolved_target / ".agents" / "plugins.json",
-        json.dumps(plugins_cfg, indent=2, ensure_ascii=True) + "\n",
-    )
+    def _copy_tree_safe(src_root: Path, dst_root: Path) -> None:
+        for item in sorted(src_root.rglob("*")):
+            if any(part in SKIP_COPY_DIRS for part in item.parts):
+                continue
+            if COMMON.is_reparse_or_symlink_path(item):
+                raise ValueError(f"Refusing to copy symlink/reparse source: {item}")
+            if item.is_file():
+                _copy_safe(item, dst_root / item.relative_to(src_root))
+
+    if enable_antigravity:
+        plugins_cfg = {
+            "entries": [
+                {
+                    "path": (REPO_ROOT / "plugins").as_posix(),
+                    "include_only": ["autonomous-core"],
+                }
+            ]
+        }
+        _write_text_safe(
+            resolved_target / ".agents" / "plugins.json",
+            json.dumps(plugins_cfg, indent=2, ensure_ascii=True) + "\n",
+        )
 
     agents_src = BOOTSTRAP_TEMPLATES / ".agents" / "agents"
     if agents_src.is_dir():
         for agent_file in sorted(agents_src.glob("*.md")):
-            _copy_safe(agent_file, resolved_target / ".agents" / "agents" / agent_file.name)
+            if enable_antigravity:
+                _copy_safe(agent_file, resolved_target / ".agents" / "agents" / agent_file.name)
+            if enable_copilot:
+                copilot_md = _convert_agent_to_copilot_md(agent_file.read_text(encoding="utf-8"))
+                _write_text_safe(
+                    resolved_target / ".github" / "agents" / f"{agent_file.stem}.agent.md",
+                    copilot_md,
+                )
 
     agents_md_tpl = BOOTSTRAP_TEMPLATES / "AGENTS.template.md"
     if agents_md_tpl.is_file():
         _copy_safe(agents_md_tpl, resolved_target / "AGENTS.md")
 
-    if with_override:
+    stacks_root = resolved_target / ".agents" / "skills" if enable_antigravity else resolved_target / ".github" / "skills"
+    stacks_rel = ".agents/skills/" if enable_antigravity else ".github/skills/"
+
+    if enable_copilot:
+        _write_text_safe(
+            resolved_target / ".github" / "copilot-instructions.md",
+            _build_copilot_instructions(selected_stacks, stacks_rel),
+        )
+        if CORE_SKILLS_DIR.is_dir():
+            for core_skill in sorted(p for p in CORE_SKILLS_DIR.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()):
+                _copy_tree_safe(core_skill, resolved_target / ".github" / "skills" / core_skill.name)
+
+    for stack in selected_stacks:
+        pack_dir = SKILL_PACKS_DIR / stack
+        _copy_tree_safe(pack_dir, stacks_root / stack)
+
+    if with_override and enable_antigravity:
         ov_src = BOOTSTRAP_TEMPLATES / ".agents" / "policy.override.example.json"
         if ov_src.is_file():
             _copy_safe(ov_src, resolved_target / ".agents" / "policy.override.json")
@@ -107,19 +238,46 @@ def bootstrap_project(
         if src_path.is_file():
             _copy_safe(src_path, resolved_target / ".agent-state" / dst_name)
 
-    return {"created": created, "skipped": skipped}
+    return {
+        "created": created,
+        "skipped": skipped,
+        "stacks": selected_stacks,
+        "runtime": runtime,
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
     COMMON.configure_utf8_stdio()
     parser = argparse.ArgumentParser(
-        description="Bootstrap autonomous-core plugin wiring, swarm agents, and .agent-state templates into a project."
+        description="Bootstrap autonomous-core for Antigravity, GitHub Copilot, or both, with optional --stack skill packs."
     )
-    parser.add_argument("--target", required=True, help="Path to target project root directory")
+    parser.add_argument("--target", help="Path to target project root directory")
+    parser.add_argument(
+        "--runtime",
+        choices=("both", "antigravity", "copilot"),
+        default="both",
+        help="Target agent runtime layout: `antigravity` (.agents/), `copilot` (.github/), or `both` (default)",
+    )
+    parser.add_argument(
+        "--stack",
+        action="append",
+        default=[],
+        help="Optional tech-stack skill pack to install (repeatable, e.g. --stack android --stack compose)",
+    )
+    parser.add_argument(
+        "--list-stacks",
+        action="store_true",
+        help="List available optional tech-stack skill packs and exit",
+    )
     parser.add_argument(
         "--with-override",
         action="store_true",
-        help="Also create `.agents/policy.override.json` from the example template",
+        help="Also create `.agents/policy.override.json` from the example template (Antigravity / both)",
+    )
+    parser.add_argument(
+        "--no-copilot",
+        action="store_true",
+        help="Shorthand for `--runtime antigravity` (skip generating `.github/` Copilot files)",
     )
     parser.add_argument(
         "--force",
@@ -128,11 +286,22 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.list_stacks:
+        sys.stdout.write(json.dumps({"stacks": list_available_stacks()}, indent=2, ensure_ascii=True) + "\n")
+        return 0
+
+    if not args.target:
+        parser.error("--target is required unless --list-stacks is specified.")
+
+    runtime = "antigravity" if args.no_copilot else args.runtime
+
     try:
         result = bootstrap_project(
             Path(args.target),
             with_override=args.with_override,
             force=args.force,
+            stacks=args.stack,
+            runtime=runtime,
         )
     except Exception as exc:
         sys.stderr.write(f"Bootstrap error: {exc}\n")
@@ -143,6 +312,9 @@ def main(argv: list[str] | None = None) -> int:
             {
                 "ok": True,
                 "target": str(Path(args.target).resolve()),
+                "runtime": result["runtime"],
+                "copilot_enabled": result["runtime"] in ("both", "copilot"),
+                "stacks": result["stacks"],
                 "created": result["created"],
                 "skipped": result["skipped"],
             },
