@@ -69,11 +69,32 @@ VERIFICATION_CMD_PATTERN = re.compile(
     r"|(?:(?:\.venv[\\/](?:Scripts[\\/]python(?:\.exe)?|bin[\\/]python3?)|python3?(?:\.exe)?)(?:\s+-I\s+-B\s+-X\s+utf8)?\s+-m\s+(?:unittest|pytest|py_compile))"
     r"|npm\s+(?:--prefix\s+\S+\s+)?(?:test|run\s+(?:test|lint|typecheck|build|check)\b)"
     r"|node\s+--test\b"
-    r"|(?:\.[\\/])?gradlew(?:\.bat)?\s+(?:test|check)\b"
+    r"|(?:\.[\\/])?gradlew(?:\.bat)?\s+(?:test|check|testdebugunittest|lintdebug|assembledebug|compiledebugkotlin)\b"
     r"|(?:flutter|dart)\s+(?:test|analyze)\b"
     r"|tsc\s+--noemit|ruff\s+check|flake8|mypy|go\s+(?:test|vet)|cargo\s+(?:test|check)|dotnet\s+(?:test|build)"
     r")\b"
 )
+
+QUOTA_ERROR_PATTERN = re.compile(
+    r"(?i)(?:\b(?:429|resource_exhausted|insufficient_quota|too\s+many\s+requests|rate[\s_-]*limit(?:ed|s)?|quota[\s_-]*exceeded|usage\s+limit\s+reached|credit\s+balance\s+is\s+too\s+low)\b)"
+)
+RETRY_AFTER_PATTERN = re.compile(
+    r"(?i)(?:retry[\s_-]*after|try\s+again\s+in)\s*[:=]?\s*(\d{1,5})\s*(s|sec|secs|seconds|m|min|mins|minutes)?"
+)
+QUOTA_BACKOFF_SCHEDULE = (60, 180, 300, 600)
+
+
+def _detect_quota_pause(raw_error: str, retry_count: int) -> tuple[bool, int]:
+    if not raw_error or not QUOTA_ERROR_PATTERN.search(raw_error):
+        return False, 0
+    m = RETRY_AFTER_PATTERN.search(raw_error)
+    if m:
+        val = int(m.group(1))
+        unit = (m.group(2) or "s").lower()
+        secs = val * 60 if unit.startswith("m") else val
+        return True, max(5, min(secs, 3600))
+    idx = min(max(0, retry_count), len(QUOTA_BACKOFF_SCHEDULE) - 1)
+    return True, QUOTA_BACKOFF_SCHEDULE[idx]
 
 
 def _matches_verification_cmd(cmd_text: str, policy: dict[str, Any]) -> bool:
@@ -234,10 +255,22 @@ def process_post_tool(payload: dict[str, Any], policy: dict[str, Any]) -> None:
 
         err_counts = dict(bucket.get("errorHashCounts", {}))
         if has_error:
-            bucket["consecutiveErrors"] = int(bucket.get("consecutiveErrors", 0)) + 1
-            err_counts[norm_err_hash] = int(err_counts.get(norm_err_hash, 0)) + 1
+            is_quota, wait_secs = _detect_quota_pause(raw_error, int(bucket.get("quotaRetryCount", 0)))
+            if is_quota:
+                bucket["lastStatus"] = "quota_paused"
+                bucket["quotaPaused"] = True
+                bucket["quotaReason"] = redacted_error[:180]
+                bucket["quotaRetryCount"] = int(bucket.get("quotaRetryCount", 0)) + 1
+                bucket["quotaResumeAfter"] = now_ts + wait_secs
+            else:
+                bucket["consecutiveErrors"] = int(bucket.get("consecutiveErrors", 0)) + 1
+                err_counts[norm_err_hash] = int(err_counts.get(norm_err_hash, 0)) + 1
         else:
             bucket["consecutiveErrors"] = 0
+            bucket["quotaPaused"] = False
+            bucket["quotaReason"] = ""
+            bucket["quotaRetryCount"] = 0
+            bucket["quotaResumeAfter"] = 0
         bucket["errorHashCounts"] = err_counts
 
         if is_mutating:

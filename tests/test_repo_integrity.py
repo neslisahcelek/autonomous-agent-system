@@ -84,6 +84,7 @@ class TestRepoIntegrity(unittest.TestCase):
         bootstrap = REPO_ROOT / "scripts" / "bootstrap_project.py"
         promote = REPO_ROOT / "scripts" / "promote_skill.py"
         miner = REPO_ROOT / "scripts" / "mine_skill_candidates.py"
+        runner = REPO_ROOT / "scripts" / "autonomous_runner.py"
         py_files = list((PLUGIN_ROOT / "hooks").glob("*.py")) + [
             UNICODE_SCANNER,
             SKILL_LINTER,
@@ -92,6 +93,7 @@ class TestRepoIntegrity(unittest.TestCase):
             bootstrap,
             promote,
             miner,
+            runner,
         ]
         stdlib = sys.stdlib_module_names
         for pyf in py_files:
@@ -444,6 +446,57 @@ class TestRepoIntegrity(unittest.TestCase):
             self.assertEqual(res2["pendingCount"], 1)
             self.assertEqual(res2["skippedCount"], 1)
             self.assertNotIn("err-hilt11111111", {c["id"] for c in res2["pending"]})
+
+    def test_autonomous_runner_waits_on_quota_and_resumes_automatically(self) -> None:
+        runner = REPO_ROOT / "scripts" / "autonomous_runner.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / ".agent-state").mkdir()
+            (root / ".agent-state" / "task_state.json").write_text(
+                json.dumps({"tasks": [{"id": "t1", "title": "Build feature", "status": "pending"}]}),
+                encoding="utf-8",
+            )
+            # Helper script: fails once with HTTP 429 Retry-After 1s, succeeds & marks task done on 2nd attempt
+            worker = root / "mock_worker.py"
+            worker.write_text(
+                "import json, pathlib, sys\n"
+                "flag = pathlib.Path('attempt1.flag')\n"
+                "if not flag.exists():\n"
+                "    flag.write_text('1', encoding='utf-8')\n"
+                "    sys.stderr.write('HTTP 429 Too Many Requests. Retry-After: 1s\\n')\n"
+                "    sys.exit(1)\n"
+                "ts = pathlib.Path('.agent-state/task_state.json')\n"
+                "data = json.loads(ts.read_text(encoding='utf-8'))\n"
+                "data['tasks'][0]['status'] = 'done'\n"
+                "ts.write_text(json.dumps(data), encoding='utf-8')\n"
+                "sys.exit(0)\n",
+                encoding="utf-8",
+            )
+            cmd = f'"{sys.executable}" -I -B -X utf8 "{worker}"'
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-X",
+                    "utf8",
+                    str(runner),
+                    "--target",
+                    str(root),
+                    "--cmd",
+                    cmd,
+                    "--backoff",
+                    "1,2",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            out = json.loads(proc.stdout)
+            self.assertEqual(out["status"], "completed")
+            self.assertEqual(out["completedRuns"], 1)
+            self.assertTrue((root / ".autonomous-state" / "runner_state.json").is_file())
 
     def test_no_personal_paths_or_tailnet_leaks(self) -> None:
         skip_parts = {".git", ".autonomous-state", "__pycache__", ".venv", "venv", "node_modules"}

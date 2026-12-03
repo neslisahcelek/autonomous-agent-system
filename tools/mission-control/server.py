@@ -270,6 +270,123 @@ def _load_loop_state_raw(project_root: Path) -> dict[str, Any]:
         return {"tripped": True, "tripReason": "Corrupt loop_state.json"}
 
 
+def _read_git_summary(project_root: Path) -> dict[str, Any]:
+    """Read-only git branch, changed files, and recent commits (secret-redacted, 2s cap)."""
+    summary: dict[str, Any] = {"available": False, "branch": "", "changedFiles": [], "recentCommits": []}
+    if not (project_root / ".git").exists():
+        return summary
+    try:
+        br = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if br.returncode == 0:
+            summary["available"] = True
+            summary["branch"] = br.stdout.strip()[:80]
+        st = subprocess.run(
+            ["git", "status", "--short"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if st.returncode == 0:
+            summary["changedFiles"] = [
+                COMMON.redact_secrets(line.rstrip())[:180]
+                for line in st.stdout.splitlines()[:40]
+                if line.strip()
+            ]
+        lg = subprocess.run(
+            ["git", "log", "-n", "6", "--oneline"],
+            cwd=str(project_root),
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+        if lg.returncode == 0:
+            summary["recentCommits"] = [
+                COMMON.redact_secrets(line.strip())[:180]
+                for line in lg.stdout.splitlines()[:6]
+                if line.strip()
+            ]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return summary
+
+
+def _read_skill_candidates(project_root: Path) -> dict[str, Any]:
+    raw = _safe_read_text(project_root / ".agent-state" / "skill-candidates.json")
+    if not raw:
+        return {"pending": [], "pendingCount": 0, "skippedCount": 0, "updatedAt": ""}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {"pending": [], "pendingCount": 0, "skippedCount": 0, "updatedAt": ""}
+    if not isinstance(data, dict):
+        return {"pending": [], "pendingCount": 0, "skippedCount": 0, "updatedAt": ""}
+    cands = data.get("candidates") if isinstance(data.get("candidates"), dict) else {}
+    pending: list[dict[str, Any]] = []
+    for item in cands.values():
+        if not isinstance(item, dict) or item.get("status") != "pending":
+            continue
+        pending.append(
+            {
+                "id": str(item.get("id") or "")[:40],
+                "source": str(item.get("source") or "audit_error")[:24],
+                "toolName": str(item.get("toolName") or "")[:40],
+                "seenCount": int(item.get("seenCount", 0) or 0),
+                "sampleError": COMMON.redact_secrets(str(item.get("sampleError") or ""))[:200],
+                "sampleSummary": COMMON.redact_secrets(str(item.get("sampleSummary") or ""))[:180],
+                "lastSeen": str(item.get("lastSeen") or "")[:40],
+            }
+        )
+    pending.sort(key=lambda c: -int(c.get("seenCount", 0)))
+    skipped = data.get("skippedIds") if isinstance(data.get("skippedIds"), list) else []
+    return {
+        "pending": pending[:20],
+        "pendingCount": len(pending),
+        "skippedCount": len(skipped),
+        "updatedAt": str(data.get("updatedAt") or "")[:40],
+    }
+
+
+def _read_runner_state(project_root: Path, loop_state: dict[str, Any], now_ts: float) -> dict[str, Any]:
+    runner_raw = _safe_read_text(project_root / COMMON.STATE_DIR_NAME / "runner_state.json")
+    runner: dict[str, Any] = {}
+    if runner_raw:
+        try:
+            parsed = json.loads(runner_raw)
+            if isinstance(parsed, dict):
+                runner = parsed
+        except json.JSONDecodeError:
+            pass
+
+    hook_quota_paused = bool(loop_state.get("quotaPaused", False))
+    hook_resume_after = float(loop_state.get("quotaResumeAfter", 0) or 0)
+    runner_status = str(runner.get("status") or ("waiting_quota" if hook_quota_paused else "idle"))
+    resume_at = float(runner.get("quotaResumeAt", 0) or hook_resume_after or 0)
+    remaining_sec = int(max(0, resume_at - now_ts)) if resume_at > now_ts else 0
+    waiting_quota = runner_status == "waiting_quota" or (hook_quota_paused and remaining_sec > 0)
+
+    return {
+        "status": "waiting_quota" if waiting_quota else runner_status,
+        "waitingQuota": waiting_quota,
+        "currentTaskId": str(runner.get("currentTaskId") or "")[:40],
+        "currentTaskTitle": COMMON.redact_secrets(str(runner.get("currentTaskTitle") or ""))[:140],
+        "completedRuns": int(runner.get("completedRuns", 0) or 0),
+        "quotaRetryCount": int(runner.get("quotaRetryCount", loop_state.get("quotaRetryCount", 0)) or 0),
+        "quotaRemainingSeconds": remaining_sec,
+        "lastError": COMMON.redact_secrets(str(runner.get("lastError") or loop_state.get("quotaReason") or ""))[:200],
+        "updatedAt": str(runner.get("updatedAt") or "")[:40],
+    }
+
+
 def _parse_iso_ts(raw_ts: Any) -> float:
     if not isinstance(raw_ts, str) or not raw_ts.strip():
         return 0.0
@@ -1089,6 +1206,9 @@ def build_snapshot(
 
     audit_entries = _read_audit_tail(resolved_root)
     papercuts = _read_papercuts(resolved_root)
+    git_summary = _read_git_summary(resolved_root)
+    skill_candidates = _read_skill_candidates(resolved_root)
+    runner_state = _read_runner_state(resolved_root, loop_state, now_ts)
     staging_items = (
         STUDIO.collect_staging_items(resolved_root, active_project_id)
         if (staging_media_enabled or studio_enabled)
@@ -1123,6 +1243,9 @@ def build_snapshot(
         "decisions": _parse_decisions_table(decisions_md),
         "decisionsRaw": decisions_md,
         "papercuts": papercuts,
+        "gitSummary": git_summary,
+        "skillCandidates": skill_candidates,
+        "runnerState": runner_state,
         "progressTail": "\n".join((progress_md or "").splitlines()[-60:]) if progress_md else "",
         "handoffRaw": handoff_md or "",
         "telemetry": {
@@ -1134,6 +1257,8 @@ def build_snapshot(
             "maxConsecutiveErrors": int(cb_limits.get("maxConsecutiveErrors", 4)),
             "duplicateReplayCount": int(loop_state.get("duplicateReplayCount", 0)),
             "maxDuplicateMutatingReplays": int(cb_limits.get("maxDuplicateMutatingReplays", 3)),
+            "noProgressIterations": int(loop_state.get("noProgressIterations", 0)),
+            "maxNoProgressIterations": int(cb_limits.get("maxNoProgressIterations", 5)),
             "elapsedSeconds": elapsed_sec,
             "maxWallClockSeconds": int(cb_limits.get("maxWallClockSeconds", 1200)),
             "stopContinuations": int(loop_state.get("stopContinuations", 0)),

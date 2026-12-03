@@ -683,6 +683,46 @@ class TestProjectPolicyLayering(unittest.TestCase):
                 )
                 self.assertEqual(dec, "allow", f"Expected allow for `{cmd}`: {rsn}")
 
+    def test_allows_android_gradle_and_develop_only_git_push(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            ws = Path(tmpdir)
+            (ws / ".git").mkdir()
+            (ws / ".git" / "HEAD").write_text("ref: refs/heads/develop\n", encoding="utf-8")
+
+            for allowed_cmd in (
+                ".\\gradlew.bat testDebugUnitTest",
+                ".\\gradlew.bat assembleDebug",
+                ".\\gradlew.bat lintDebug",
+                "./gradlew compileDebugKotlin",
+                "git add -A",
+                "git commit -m 'feat: screen'",
+                "git push",
+                "git push origin develop",
+                "git push -u origin develop",
+            ):
+                dec, rsn = GUARD.evaluate_payload(
+                    _make_payload("run_command", {"CommandLine": allowed_cmd}, ws), POLICY
+                )
+                self.assertEqual(dec, "allow", f"Expected allow on develop for `{allowed_cmd}`: {rsn}")
+
+            for gated_cmd in ("git push origin main", "git push origin develop:main"):
+                dec, _ = GUARD.evaluate_payload(
+                    _make_payload("run_command", {"CommandLine": gated_cmd}, ws), POLICY
+                )
+                self.assertEqual(dec, "force_ask", f"Expected force_ask for `{gated_cmd}`")
+
+            dec_force, _ = GUARD.evaluate_payload(
+                _make_payload("run_command", {"CommandLine": "git push --force origin develop"}, ws), POLICY
+            )
+            self.assertEqual(dec_force, "deny")
+
+            # Switch branch to main -> git push and git commit must require approval again
+            (ws / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            dec_main, _ = GUARD.evaluate_payload(
+                _make_payload("run_command", {"CommandLine": "git push origin develop"}, ws), POLICY
+            )
+            self.assertEqual(dec_main, "force_ask")
+
 
 if __name__ == "__main__":
     unittest.main()

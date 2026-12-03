@@ -427,7 +427,9 @@ function renderSummaryHub(data) {
     telVal.textContent = tel.headVerified ? "Güvenli · PASS" : "Güvenli";
     telVal.className = "tile-value text-ok";
   }
-  telSub.textContent = `Hata: ${errCount}/${maxErr} · Hız: ${callsMin}/${maxCalls}`;
+  const noProg = tel.noProgressIterations ?? 0;
+  const maxNoProg = tel.maxNoProgressIterations ?? 5;
+  telSub.textContent = `Hata: ${errCount}/${maxErr} · Hız: ${callsMin}/${maxCalls} · İlerlemesiz: ${noProg}/${maxNoProg}`;
 
   // 3. Audit tile
   const auditList = Array.isArray(data.auditEntries) ? data.auditEntries : [];
@@ -468,6 +470,67 @@ function renderSummaryHub(data) {
     notesSub.textContent = lines.length > 0 ? lines[lines.length - 1] : "PROGRESS / HANDOFF";
   } else {
     notesSub.textContent = "Henüz karar veya not yok";
+  }
+
+  // 5. Git & Diff tile
+  const git = data.gitSummary || {};
+  const gitVal = document.getElementById("tile-git-value");
+  const gitSub = document.getElementById("tile-git-sub");
+  if (gitVal && gitSub) {
+    const changed = Array.isArray(git.changedFiles) ? git.changedFiles : [];
+    const commits = Array.isArray(git.recentCommits) ? git.recentCommits : [];
+    if (git.available) {
+      gitVal.textContent = git.branch || "HEAD";
+      gitVal.className = git.branch === "develop" ? "tile-value text-ok" : "tile-value";
+      gitSub.textContent = `${changed.length} dosya değişikliği · ${commits.length} son commit`;
+    } else {
+      gitVal.textContent = "Git yok";
+      gitVal.className = "tile-value";
+      gitSub.textContent = "Bu klasörde .git bulunamadı";
+    }
+  }
+
+  // 6. Skill Candidates tile
+  const skills = data.skillCandidates || {};
+  const skillsVal = document.getElementById("tile-skills-value");
+  const skillsSub = document.getElementById("tile-skills-sub");
+  if (skillsVal && skillsSub) {
+    const pCount = skills.pendingCount ?? 0;
+    const sCount = skills.skippedCount ?? 0;
+    skillsVal.textContent = `${pCount} aday`;
+    skillsVal.className = pCount > 0 ? "tile-value text-warn" : "tile-value";
+    skillsSub.textContent = pCount > 0
+      ? `İnceleme bekliyor (${sCount} yoksayıldı)`
+      : (sCount > 0 ? `Aktif aday yok (${sCount} yoksayıldı)` : "Tekrar eden hata yok");
+  }
+
+  // 7. Quota & Autonomous Runner tile
+  const runner = data.runnerState || {};
+  const quotaVal = document.getElementById("tile-quota-value");
+  const quotaSub = document.getElementById("tile-quota-sub");
+  if (quotaVal && quotaSub) {
+    if (runner.waitingQuota) {
+      const rem = runner.quotaRemainingSeconds ?? 0;
+      quotaVal.textContent = rem > 0 ? `Kota (${rem} sn)` : "Kota Bekleniyor";
+      quotaVal.className = "tile-value text-warn";
+      quotaSub.textContent = `Deneme #${runner.quotaRetryCount || 1} · Otomatik devam edecek`;
+    } else if (runner.status === "running") {
+      quotaVal.textContent = "Otonom Çalışıyor";
+      quotaVal.className = "tile-value text-ok";
+      quotaSub.textContent = runner.currentTaskTitle || runner.currentTaskId || "Görev yürütülüyor";
+    } else if (runner.status === "completed") {
+      quotaVal.textContent = `Tamamlandı (${runner.completedRuns || 0})`;
+      quotaVal.className = "tile-value text-ok";
+      quotaSub.textContent = "Tüm kuyruk görevleri bitti";
+    } else if (runner.status === "failed" || runner.status === "quota_exhausted") {
+      quotaVal.textContent = runner.status === "quota_exhausted" ? "Kota Tükendi" : "Koşucu Durdu";
+      quotaVal.className = "tile-value text-err";
+      quotaSub.textContent = runner.lastError || "Detay için dokun";
+    } else {
+      quotaVal.textContent = "Hazır";
+      quotaVal.className = "tile-value";
+      quotaSub.textContent = "Kota sorunu yok";
+    }
   }
 }
 
@@ -990,7 +1053,130 @@ function renderDetailDialogBody(data, force = false) {
     clearNode(bodyEl);
     bodyEl.appendChild(buildNotesDetailContent(data));
     bodyEl.scrollTop = prevScroll;
+    return;
   }
+
+  if (ctx.type === "git") {
+    sig = JSON.stringify({ type: "git", git: data.gitSummary, sha: data.gitHeadSha });
+    if (!force && sig === lastDetailSignature) return;
+    lastDetailSignature = sig;
+    const git = data.gitSummary || {};
+    titleEl.textContent = "Git & Canlı Değişiklikler";
+    badgeEl.hidden = !git.branch;
+    if (git.branch) {
+      badgeEl.className = git.branch === "develop" ? "badge badge-ok" : "badge badge-neutral";
+      badgeEl.textContent = git.branch;
+    }
+    subEl.textContent = `HEAD: ${String(data.gitHeadSha || "NO_GIT").slice(0, 12)}`;
+    subEl.hidden = false;
+    const prevScroll = bodyEl.scrollTop;
+    clearNode(bodyEl);
+    bodyEl.appendChild(buildGitDetailContent(data));
+    bodyEl.scrollTop = prevScroll;
+    return;
+  }
+
+  if (ctx.type === "skills") {
+    sig = JSON.stringify({ type: "skills", skills: data.skillCandidates });
+    if (!force && sig === lastDetailSignature) return;
+    lastDetailSignature = sig;
+    titleEl.textContent = "Otomatik Skill Adayları";
+    badgeEl.hidden = true;
+    subEl.textContent = ".agent-state/skill-candidates.json (mine_skill_candidates.py)";
+    subEl.hidden = false;
+    const prevScroll = bodyEl.scrollTop;
+    clearNode(bodyEl);
+    bodyEl.appendChild(buildSkillsDetailContent(data));
+    bodyEl.scrollTop = prevScroll;
+    return;
+  }
+
+  if (ctx.type === "quota") {
+    sig = JSON.stringify({ type: "quota", runner: data.runnerState });
+    if (!force && sig === lastDetailSignature) return;
+    lastDetailSignature = sig;
+    titleEl.textContent = "Kota & Otonom Koşucu";
+    badgeEl.hidden = true;
+    subEl.textContent = ".autonomous-state/runner_state.json · 429 / backoff durumu";
+    subEl.hidden = false;
+    const prevScroll = bodyEl.scrollTop;
+    clearNode(bodyEl);
+    bodyEl.appendChild(buildQuotaDetailContent(data));
+    bodyEl.scrollTop = prevScroll;
+  }
+}
+
+function buildGitDetailContent(data) {
+  const frag = document.createDocumentFragment();
+  const git = data.gitSummary || {};
+  if (!git.available) {
+    frag.appendChild(el("p", "empty-card", "Bu proje dizininde aktif bir Git deposu bulunamadı."));
+    return frag;
+  }
+  const changed = Array.isArray(git.changedFiles) ? git.changedFiles : [];
+  const commits = Array.isArray(git.recentCommits) ? git.recentCommits : [];
+
+  const chBox = el("div", "detail-section");
+  chBox.appendChild(el("h3", "", `Değişen Dosyalar (${changed.length})`));
+  if (changed.length === 0) {
+    chBox.appendChild(el("p", "empty-card", "Çalışma ağacı temiz (değişiklik yok)."));
+  } else {
+    chBox.appendChild(el("pre", "task-log-tail", changed.join("\n")));
+  }
+  frag.appendChild(chBox);
+
+  const cmBox = el("div", "detail-section");
+  cmBox.appendChild(el("h3", "", `Son Commit'ler (${commits.length})`));
+  if (commits.length === 0) {
+    cmBox.appendChild(el("p", "empty-card", "Henüz commit yok."));
+  } else {
+    cmBox.appendChild(el("pre", "task-log-tail", commits.join("\n")));
+  }
+  frag.appendChild(cmBox);
+  return frag;
+}
+
+function buildSkillsDetailContent(data) {
+  const frag = document.createDocumentFragment();
+  const sc = data.skillCandidates || {};
+  const list = Array.isArray(sc.pending) ? sc.pending : [];
+  if (list.length === 0) {
+    frag.appendChild(el("p", "empty-card", "İnceleme bekleyen tekrar-hata skill adayı yok."));
+    return frag;
+  }
+  for (const item of list) {
+    const card = el("div", "detail-section");
+    const head = el("div", "pill-head");
+    head.appendChild(el("strong", "", `${item.id || "aday"} (${item.seenCount || 0}x)`));
+    head.appendChild(el("span", "badge badge-warn", item.source || "audit_error"));
+    card.appendChild(head);
+    card.appendChild(el("p", "", item.sampleError || "Özet yok"));
+    if (item.sampleSummary) {
+      card.appendChild(el("pre", "task-log-tail", item.sampleSummary));
+    }
+    frag.appendChild(card);
+  }
+  return frag;
+}
+
+function buildQuotaDetailContent(data) {
+  const frag = document.createDocumentFragment();
+  const r = data.runnerState || {};
+  const box = el("div", "detail-section");
+  const lines = [
+    `Durum: ${r.status || "idle"}`,
+    `Aktif Görev: ${r.currentTaskId ? `${r.currentTaskId} — ${r.currentTaskTitle || ""}` : "—"}`,
+    `Tamamlanan Tur: ${r.completedRuns || 0}`,
+    `Kota Bekleme Denemesi: ${r.quotaRetryCount || 0}`,
+    `Kalan Bekleme: ${r.quotaRemainingSeconds || 0} sn`,
+  ];
+  box.appendChild(el("pre", "task-log-tail", lines.join("\n")));
+  if (r.lastError) {
+    box.appendChild(el("h3", "", "Son Mesaj / Hata"));
+    box.appendChild(el("pre", "task-log-tail", r.lastError));
+  }
+  frag.appendChild(box);
+  return frag;
 }
 
 function openDetailDialog(ctx) {
@@ -1049,6 +1235,14 @@ function renderSnapshot(data) {
     healthPill.textContent = "KESİLDİ";
     alertBanner.hidden = false;
     alertBanner.textContent = `Devre Kesici Durdurdu: ${tel.tripReason || "İnsan incelemesi gerekiyor."}`;
+  } else if (data.runnerState && data.runnerState.waitingQuota) {
+    healthPill.className = "badge badge-warn";
+    healthPill.textContent = "KOTA BEKLENİYOR";
+    alertBanner.hidden = false;
+    const rem = data.runnerState.quotaRemainingSeconds || 0;
+    alertBanner.textContent = rem > 0
+      ? `AI kotası/rate-limit bekleniyor (${rem} sn sonra otomatik devam edecek).`
+      : "AI kotası/rate-limit bekleniyor; otomatik devam edecek.";
   } else if (data.taskStateError) {
     healthPill.className = "badge badge-warn";
     healthPill.textContent = "DURUM HATASI";
@@ -1469,6 +1663,12 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("tile-telemetry").addEventListener("click", () => openDetailDialog({ type: "telemetry" }));
   document.getElementById("tile-audit").addEventListener("click", () => openDetailDialog({ type: "audit" }));
   document.getElementById("tile-notes").addEventListener("click", () => openDetailDialog({ type: "notes" }));
+  const tileGit = document.getElementById("tile-git");
+  if (tileGit) tileGit.addEventListener("click", () => openDetailDialog({ type: "git" }));
+  const tileSkills = document.getElementById("tile-skills");
+  if (tileSkills) tileSkills.addEventListener("click", () => openDetailDialog({ type: "skills" }));
+  const tileQuota = document.getElementById("tile-quota");
+  if (tileQuota) tileQuota.addEventListener("click", () => openDetailDialog({ type: "quota" }));
 
   document.getElementById("refresh-btn").addEventListener("click", fetchSnapshot);
   document.getElementById("auto-refresh").addEventListener("change", updatePolling);

@@ -645,6 +645,72 @@ SAFE_NPM_PREFIX_CMD = re.compile(
 _BENIGN_FD_MERGE_RE = re.compile(r"(?:^|\s)[12&]?>>?&[12](?=$|\s|;|&|\|)")
 _DIR_LIST_PREFIXES = ("ls", "dir", "get-childitem")
 _CMD_ABS_OR_HOME_PATH_RE = re.compile(r"^(?:[A-Za-z]:[\\/]|/(?!dev/null\b)|~(?:[\\/]|$))")
+_UNSAFE_PUSH_FLAGS = frozenset(
+    {"--force", "-f", "--force-with-lease", "--force-if-includes", "--delete", "-d", "--mirror", "--all", "--tags", "--prune"}
+)
+_SAFE_PUSH_FLAGS = frozenset({"-u", "--set-upstream", "-q", "--quiet", "-v", "--verbose"})
+
+
+def _get_active_git_branch(workspace_roots: list[Path] | None) -> str:
+    """Fast, pure-Python read of the active Git branch from `.git/HEAD` (supports worktrees)."""
+    if not workspace_roots:
+        return ""
+    git_entry = workspace_roots[0] / ".git"
+    try:
+        head_path: Path | None = None
+        if git_entry.is_dir():
+            head_path = git_entry / "HEAD"
+        elif git_entry.is_file():
+            raw = git_entry.read_text(encoding="utf-8", errors="replace").strip()
+            if raw.lower().startswith("gitdir:"):
+                gd = Path(raw.split(":", 1)[1].strip())
+                if not gd.is_absolute():
+                    gd = (workspace_roots[0] / gd).resolve()
+                head_path = gd / "HEAD"
+        if head_path is None or not head_path.is_file():
+            return ""
+        head_text = head_path.read_text(encoding="utf-8", errors="replace").strip()
+        prefix = "ref: refs/heads/"
+        if head_text.startswith(prefix):
+            return head_text[len(prefix) :].strip()
+    except OSError:
+        return ""
+    return ""
+
+
+def _is_safe_develop_git_cmd(seg: str, workspace_roots: list[Path] | None) -> bool:
+    """Allow normal `git add`, `git commit`, and non-force `git push` ONLY on the `develop` branch."""
+    if _get_active_git_branch(workspace_roots) != "develop":
+        return False
+    low = seg.strip().casefold()
+    if low == "git add" or low.startswith("git add "):
+        return True
+    if low == "git commit" or low.startswith("git commit "):
+        return True
+    if low == "git push" or low.startswith("git push "):
+        tokens = [t.strip("'\"") for t in seg.strip().split()[2:]]
+        positional: list[str] = []
+        for tok in tokens:
+            t_low = tok.casefold()
+            if t_low in _UNSAFE_PUSH_FLAGS or t_low.startswith("--force") or t_low.startswith("--delete"):
+                return False
+            if tok.startswith("-"):
+                if t_low not in _SAFE_PUSH_FLAGS:
+                    return False
+                continue
+            positional.append(tok)
+        if len(positional) == 0:
+            return True
+        if len(positional) == 1:
+            return ":" not in positional[0] and not positional[0].startswith("+")
+        if len(positional) == 2:
+            ref = positional[1]
+            if ref.startswith("+"):
+                return False
+            target_ref = ref.split(":", 1)[1] if ":" in ref else ref
+            return target_ref in ("develop", "refs/heads/develop")
+        return False
+    return False
 
 
 def _command_touches_policy_sensitive_target(norm_cmd: str, policy: dict[str, Any]) -> str | None:
@@ -757,6 +823,9 @@ def evaluate_command(
         matched_deny = next((p for p in denied_prefixes if _matches_prefix(seg, p)), None)
         if matched_deny is not None:
             escalate("deny", f"Command `{matched_deny.strip()}` is denied by project policy override.")
+            continue
+
+        if _is_safe_develop_git_cmd(seg, workspace_roots):
             continue
 
         matched_ask = next((p for p in ask_prefixes if _matches_prefix(seg, p)), None)
