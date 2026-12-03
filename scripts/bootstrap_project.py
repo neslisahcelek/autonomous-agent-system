@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import sys
 from typing import Any
 
@@ -107,6 +108,74 @@ def _build_copilot_instructions(stacks: list[str], stacks_dir: str) -> str:
     )
 
 
+DEFAULT_GITIGNORE = (
+    "# Autonomous runtime & local secrets\n"
+    ".autonomous-state/\n"
+    ".env\n"
+    ".env.*\n"
+    "!.env.example\n"
+    "local.properties\n"
+    "*.keystore\n"
+    "*.jks\n"
+    "__pycache__/\n"
+    ".venv/\n"
+    "node_modules/\n"
+)
+
+
+def _init_git_repo_on_develop(project_dir: Path, remote_url: str = "") -> dict[str, Any]:
+    """Initialize a fresh Git repo with `main` -> `develop` branch and optional remote."""
+    info: dict[str, Any] = {"gitInitialized": False, "branch": "", "remote": ""}
+    if (project_dir / ".git").exists():
+        return info
+
+    def _run_git(args: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=str(project_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    init_proc = _run_git(["init", "-b", "main"])
+    if init_proc.returncode != 0:
+        raise RuntimeError(f"git init failed: {init_proc.stderr.strip() or init_proc.stdout.strip()}")
+
+    gitignore = project_dir / ".gitignore"
+    if not gitignore.exists():
+        gitignore.write_text(DEFAULT_GITIGNORE, encoding="utf-8", newline="\n")
+
+    _run_git(["add", ".gitignore"])
+    commit_proc = _run_git(
+        [
+            "-c",
+            "user.name=Autonomous Bootstrap",
+            "-c",
+            "user.email=bootstrap@local",
+            "commit",
+            "-m",
+            "chore: initial repository scaffold",
+        ]
+    )
+    if commit_proc.returncode != 0:
+        _run_git(["commit", "--allow-empty", "-m", "chore: initial repository scaffold"])
+
+    br_proc = _run_git(["checkout", "-b", "develop"])
+    if br_proc.returncode != 0:
+        raise RuntimeError(f"git checkout -b develop failed: {br_proc.stderr.strip()}")
+
+    info["gitInitialized"] = True
+    info["branch"] = "develop"
+
+    if remote_url.strip():
+        rem_proc = _run_git(["remote", "add", "origin", remote_url.strip()])
+        if rem_proc.returncode == 0:
+            info["remote"] = remote_url.strip()
+
+    return info
+
+
 def bootstrap_project(
     target_dir: Path,
     with_override: bool = False,
@@ -114,6 +183,8 @@ def bootstrap_project(
     stacks: list[str] | None = None,
     runtime: str = "both",
     with_copilot: bool | None = None,
+    init_project: bool = False,
+    remote_url: str = "",
 ) -> dict[str, Any]:
     """Install Antigravity (`.agents/`), GitHub Copilot (`.github/`), or both, plus `AGENTS.md` and `.agent-state/`."""
     if with_copilot is False:
@@ -124,9 +195,20 @@ def bootstrap_project(
     enable_antigravity = runtime in ("both", "antigravity")
     enable_copilot = runtime in ("both", "copilot")
 
+    if init_project and not target_dir.exists():
+        if COMMON.is_reparse_or_symlink_path(target_dir.parent):
+            raise ValueError(f"Refusing to initialize inside symlink/reparse parent: {target_dir.parent}")
+        target_dir.mkdir(parents=True, exist_ok=True)
+
     resolved_target = Path(os.path.realpath(str(target_dir)))
     if not resolved_target.is_dir() or COMMON.is_reparse_or_symlink_path(resolved_target):
-        raise ValueError(f"Target must be an existing non-symlink directory: {target_dir}")
+        raise ValueError(f"Target must be an existing non-symlink directory (or pass --init): {target_dir}")
+
+    git_info = _init_git_repo_on_develop(resolved_target, remote_url=remote_url) if init_project else {
+        "gitInitialized": False,
+        "branch": "",
+        "remote": "",
+    }
 
     available_stacks = list_available_stacks()
     selected_stacks: list[str] = []
@@ -243,15 +325,26 @@ def bootstrap_project(
         "skipped": skipped,
         "stacks": selected_stacks,
         "runtime": runtime,
+        "git": git_info,
     }
 
 
 def main(argv: list[str] | None = None) -> int:
     COMMON.configure_utf8_stdio()
     parser = argparse.ArgumentParser(
-        description="Bootstrap autonomous-core for Antigravity, GitHub Copilot, or both, with optional --stack skill packs."
+        description="Bootstrap autonomous-core for Antigravity, GitHub Copilot, or both, with optional --init and --stack."
     )
     parser.add_argument("--target", help="Path to target project root directory")
+    parser.add_argument(
+        "--init",
+        action="store_true",
+        help="Create target directory if missing, initialize Git (`main` -> `develop`), and create default `.gitignore`",
+    )
+    parser.add_argument(
+        "--remote",
+        default="",
+        help="Optional Git `origin` remote URL to attach when `--init` initializes a new repository",
+    )
     parser.add_argument(
         "--runtime",
         choices=("both", "antigravity", "copilot"),
@@ -302,6 +395,8 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             stacks=args.stack,
             runtime=runtime,
+            init_project=args.init,
+            remote_url=args.remote,
         )
     except Exception as exc:
         sys.stderr.write(f"Bootstrap error: {exc}\n")
@@ -315,6 +410,7 @@ def main(argv: list[str] | None = None) -> int:
                 "runtime": result["runtime"],
                 "copilot_enabled": result["runtime"] in ("both", "copilot"),
                 "stacks": result["stacks"],
+                "git": result["git"],
                 "created": result["created"],
                 "skipped": result["skipped"],
             },

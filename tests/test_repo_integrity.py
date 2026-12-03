@@ -297,6 +297,36 @@ class TestRepoIntegrity(unittest.TestCase):
             self.assertTrue((target_cp / "AGENTS.md").is_file())
             self.assertTrue((target_cp / ".agent-state" / "task_state.json").is_file())
 
+        with tempfile.TemporaryDirectory() as tmpdir_init:
+            new_proj = Path(tmpdir_init) / "brand-new-web-app"
+            proc4 = subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    "-X",
+                    "utf8",
+                    str(bootstrap),
+                    "--target",
+                    str(new_proj),
+                    "--init",
+                    "--runtime",
+                    "antigravity",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc4.returncode, 0, proc4.stderr)
+            out4 = json.loads(proc4.stdout)
+            self.assertTrue(out4["ok"])
+            self.assertTrue(out4["git"]["gitInitialized"])
+            self.assertEqual(out4["git"]["branch"], "develop")
+            self.assertTrue((new_proj / ".git" / "HEAD").is_file())
+            self.assertIn("refs/heads/develop", (new_proj / ".git" / "HEAD").read_text(encoding="utf-8"))
+            self.assertTrue((new_proj / ".gitignore").is_file())
+            self.assertTrue((new_proj / "AGENTS.md").is_file())
+
     def test_skill_packs_pass_linter_and_promote_skill_enforces_gates(self) -> None:
         packs_dir = REPO_ROOT / "skill-packs"
         lint_proc = subprocess.run(

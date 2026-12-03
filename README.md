@@ -102,7 +102,11 @@ flowchart TB
    - Etkileşimli mimari sunum (tarayıcıda doğrudan açılır): [docs/system-architecture-presentation.html](docs/system-architecture-presentation.html)
    - Detaylı bulgular ve topluluk vakaları: [docs/research-report.md](docs/research-report.md)
    - 46 adayın denetim tablosu ve reddedilen 22 bileşen: [docs/security-audit-ledger.md](docs/security-audit-ledger.md)
-3. **Herhangi Bir Projenize Tek Komutla Kurun (`--runtime` ile ortam seçin):**
+3. **Sıfırdan Yeni Proje Yaratın veya Mevcut Projeye Kurun (`--init` + `--runtime`):**
+   - **Sıfırdan yeni proje yaratma** (klasörü açar, `.gitignore` ekler, `git init` + `develop` dalına geçer ve harness'ı kurar):
+     ```powershell
+     python -I -B -X utf8 scripts/bootstrap_project.py --target <YENI_PROJE_YOLU> --init --runtime antigravity
+     ```
    - **Sadece GitHub Copilot / CLI projesi için** (yalnızca `.github/` + `AGENTS.md` + `.agent-state/` üretir):
      ```powershell
      python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE_YOLU> --runtime copilot --stack android --stack compose
