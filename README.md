@@ -40,7 +40,8 @@ autonomous-agent-system/
 │   ├── android/                               # Kotlin + Android (Gradle, Lifecycle, Coroutines, güvenlik, test)
 │   └── compose/                               # Jetpack Compose (UDF, recomposition, side-effect, UI test)
 ├── scripts/
-│   ├── bootstrap_project.py                   # Sıfır bağımlılıklı tek-komut kurulum (Antigravity + otomatik GitHub Copilot + --stack)
+│   ├── bootstrap_project.py                   # Sıfır bağımlılıklı tek-komut kurulum (--runtime antigravity|copilot|both + --stack)
+│   ├── mine_skill_candidates.py               # audit.jsonl & papercuts.jsonl'dan tekrar eden hataları yakalayan aday madencisi (+ SKIP)
 │   └── promote_skill.py                       # @skill-curator taslaklarını lint + güvenlik taramasından geçirip terfi ettiren araç
 ├── templates/
 │   ├── project-bootstrap/                     # Hedef projeye kopyalanabilir .agents/ ve .agent-state/ başlangıç şablonları
@@ -115,8 +116,10 @@ flowchart TB
      python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE_YOLU> --stack android --stack compose
      ```
    - Mevcut teknoloji paketlerini listelemek için `--list-stacks` kullanılabilir.
-   - `@skill-curator` ile `.agent-state/skill-drafts/<ad>/` altına taslaklanan proje skill'lerini doğrulayıp etkinleştirmek için:
+   - **Tekrar eden hatalardan otomatik skill adayı çıkarma ve insan onaylı terfi:**
      ```powershell
+     python -I -B -X utf8 scripts/mine_skill_candidates.py --target <HEDEF_PROJE>
      python -I -B -X utf8 scripts/promote_skill.py --draft <HEDEF_PROJE>\.agent-state\skill-drafts\<ad> --target <HEDEF_PROJE>
      ```
+     *(Gereksiz bir adayı kalıcı olarak yoksaymak için `--skip <candidate_id>` kullanılır.)*
    - Adım adım Antigravity, Claude Code, Cursor, Codex ve WSL2/DevContainer kurulum talimatları: [docs/setup-guide.md](docs/setup-guide.md)

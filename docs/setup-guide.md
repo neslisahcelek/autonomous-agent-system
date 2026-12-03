@@ -125,3 +125,18 @@ Araştırma bulguları doğrultusunda önerilen devreye alma sırası:
    - Mevcut Windows + WSL2 ortamında: [templates/sandbox/wsl2-sandbox-checklist.md](../templates/sandbox/wsl2-sandbox-checklist.md) (`interop.enabled=false`, `/mnt/c` izolasyonu).
    - Docker kurulduğunda: [templates/sandbox/devcontainer.template.json](../templates/sandbox/devcontainer.template.json) (`--cap-drop=ALL`, non-root, `docker.sock` yok).
 4. **Aşama 4 — Ekonomik Kontrol Düzlemi:** Uzun otonom koşularda sağlayıcı panelinden sert harcama limiti ve mümkünse oturum-başı sanal anahtar bütçe tavanı (AI Gateway) tanımlayın.
+
+---
+
+## 6. Teknoloji Paketleri (`--stack`), `--runtime` Seçimi ve Otomatik Skill Keşfi
+
+1. **Projeye Özel Tek Komut Kurulum (`bootstrap_project.py`):**
+   - Sadece GitHub Copilot / CLI: `python -I -B -X utf8 scripts/bootstrap_project.py --target <PROJE> --runtime copilot --stack android --stack compose`
+   - Sadece Antigravity: `python -I -B -X utf8 scripts/bootstrap_project.py --target <PROJE> --runtime antigravity --stack android --stack compose`
+   - İkisi birden: `--runtime both` (varsayılan).
+2. **Otomatik Tekrar-Hata Madencisi (`mine_skill_candidates.py`):**
+   - `python -I -B -X utf8 scripts/mine_skill_candidates.py --target <PROJE>` komutu, `.autonomous-state/audit.jsonl` (varsayılan `>= 3` aynı hata) ve `.agent-state/papercuts.jsonl` (`>= 1` sürtünme notu) kayıtlarını tarayıp `.agent-state/skill-candidates.json` dosyasına yazar.
+   - Gereksiz adayları kalıcı susturmak için `--skip <candidate_id>` kullanılır.
+3. **İnsan Onaylı Terfi (`@skill-curator` + `promote_skill.py`):**
+   - `@skill-curator` yalnızca pasif `.agent-state/skill-drafts/<ad>/SKILL.md` klasörüne taslak yazar.
+   - Onayladığınız taslağı `python -I -B -X utf8 scripts/promote_skill.py --draft <PROJE>\.agent-state\skill-drafts\<ad> --target <PROJE>` komutu `skill_lint.py` ve `unicode_audit.py` denetiminden geçirerek aktif `skills/` klasörüne taşır.

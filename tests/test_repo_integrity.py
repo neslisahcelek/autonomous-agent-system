@@ -83,6 +83,7 @@ class TestRepoIntegrity(unittest.TestCase):
         mc_studio = REPO_ROOT / "tools" / "mission-control" / "studio_addon.py"
         bootstrap = REPO_ROOT / "scripts" / "bootstrap_project.py"
         promote = REPO_ROOT / "scripts" / "promote_skill.py"
+        miner = REPO_ROOT / "scripts" / "mine_skill_candidates.py"
         py_files = list((PLUGIN_ROOT / "hooks").glob("*.py")) + [
             UNICODE_SCANNER,
             SKILL_LINTER,
@@ -90,6 +91,7 @@ class TestRepoIntegrity(unittest.TestCase):
             mc_studio,
             bootstrap,
             promote,
+            miner,
         ]
         stdlib = sys.stdlib_module_names
         for pyf in py_files:
@@ -356,6 +358,92 @@ class TestRepoIntegrity(unittest.TestCase):
             )
             self.assertEqual(bad_proc.returncode, 1)
             self.assertFalse((root / ".agents" / "skills" / "evil-skill").exists())
+
+    def test_mine_skill_candidates_thresholds_and_skip_gate(self) -> None:
+        miner = REPO_ROOT / "scripts" / "mine_skill_candidates.py"
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            (root / ".autonomous-state").mkdir()
+            (root / ".agent-state").mkdir()
+
+            audit_lines = [
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-03T10:00:00Z",
+                        "conversationId": "c1",
+                        "toolName": "run_command",
+                        "summary": "./gradlew testDebugUnitTest",
+                        "exitStatus": "error",
+                        "error": "HiltViewModel missing binding for Repo",
+                        "normalizedErrorHash": "hilt111111111111",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-03T10:05:00Z",
+                        "conversationId": "c1",
+                        "toolName": "run_command",
+                        "summary": "./gradlew testDebugUnitTest",
+                        "exitStatus": "error",
+                        "error": "HiltViewModel missing binding for Repo",
+                        "normalizedErrorHash": "hilt111111111111",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-03T10:10:00Z",
+                        "conversationId": "c2",
+                        "toolName": "run_command",
+                        "summary": "./gradlew testDebugUnitTest",
+                        "exitStatus": "error",
+                        "error": "HiltViewModel missing binding for Repo",
+                        "normalizedErrorHash": "hilt111111111111",
+                    }
+                ),
+                json.dumps(
+                    {
+                        "timestamp": "2026-12-03T10:12:00Z",
+                        "conversationId": "c2",
+                        "toolName": "run_command",
+                        "summary": "echo once",
+                        "exitStatus": "error",
+                        "error": "One-off transient error",
+                        "normalizedErrorHash": "once222222222222",
+                    }
+                ),
+            ]
+            (root / ".autonomous-state" / "audit.jsonl").write_text("\n".join(audit_lines) + "\n", encoding="utf-8")
+            (root / ".agent-state" / "papercuts.jsonl").write_text(
+                json.dumps({"timestamp": "2026-12-03T10:15:00Z", "summary": "Always use collectAsStateWithLifecycle"}) + "\n",
+                encoding="utf-8",
+            )
+
+            p1 = subprocess.run(
+                [sys.executable, "-I", "-B", "-X", "utf8", str(miner), "--target", str(root)],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            res1 = json.loads(p1.stdout)
+            self.assertTrue(res1["ok"])
+            self.assertEqual(res1["pendingCount"], 2)
+            pending_ids = {c["id"] for c in res1["pending"]}
+            self.assertIn("err-hilt11111111", pending_ids)
+            self.assertNotIn("err-once22222222", pending_ids)
+
+            # Permanently skip the Hilt error candidate and verify it never re-surfaces
+            p2 = subprocess.run(
+                [sys.executable, "-I", "-B", "-X", "utf8", str(miner), "--target", str(root), "--skip", "err-hilt11111111"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            res2 = json.loads(p2.stdout)
+            self.assertEqual(res2["pendingCount"], 1)
+            self.assertEqual(res2["skippedCount"], 1)
+            self.assertNotIn("err-hilt11111111", {c["id"] for c in res2["pending"]})
 
     def test_no_personal_paths_or_tailnet_leaks(self) -> None:
         skip_parts = {".git", ".autonomous-state", "__pycache__", ".venv", "venv", "node_modules"}

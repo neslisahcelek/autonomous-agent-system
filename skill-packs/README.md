@@ -20,8 +20,29 @@ Bu yüzden 3 katmanlı yapı kullanılır:
 
 ## Kullanım
 
-Tek komutla hem Antigravity hem GitHub Copilot uyumlu kurulum:
+Ortamına göre `--runtime` seçerek tek komutla kurulum (`copilot`, `antigravity` veya varsayılan `both`):
 
 ```powershell
-python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE> --stack android --stack compose
+# Sadece GitHub Copilot / CLI projesi için (.github/)
+python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE> --runtime copilot --stack android --stack compose
+
+# Sadece Antigravity projesi için (.agents/)
+python -I -B -X utf8 scripts/bootstrap_project.py --target <HEDEF_PROJE> --runtime antigravity --stack android --stack compose
 ```
+
+## Otomatik Aday Tespiti ve İnsan Onaylı Skill Terfisi
+
+1. **Tekrar eden hataları tara (sıfır LLM maliyeti):**
+   ```powershell
+   python -I -B -X utf8 scripts/mine_skill_candidates.py --target <HEDEF_PROJE>
+   ```
+   `.autonomous-state/audit.jsonl` (varsayılan `>= 3` tekrar) ve `.agent-state/papercuts.jsonl` (`>= 1`) içindeki kalıpları `.agent-state/skill-candidates.json` dosyasına yazar.
+2. **Taslak oluştur (`@skill-curator`):** Pasif `.agent-state/skill-drafts/<ad>/SKILL.md` taslağını üretir ve linter + güvenlik taramasından geçirir.
+3. **Onayla veya Yoksay:**
+   ```powershell
+   # Etkinleştir:
+   python -I -B -X utf8 scripts/promote_skill.py --draft <HEDEF_PROJE>\.agent-state\skill-drafts\<ad> --target <HEDEF_PROJE>
+
+   # Kalıcı yoksay (bir daha önermez):
+   python -I -B -X utf8 scripts/mine_skill_candidates.py --target <HEDEF_PROJE> --skip <candidate_id>
+   ```
