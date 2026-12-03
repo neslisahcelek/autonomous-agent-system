@@ -6,7 +6,7 @@ description: >-
   folder, validates them with skill_lint.py and unicode_audit.py, and hands off
   a promote_skill.py command for explicit human approval.
 tools: [read_file, view_file, grep_search, find_by_name, list_dir, write_file, edit_file, run_command]
-model: pro
+model: flash
 commandExecutionPolicy: auto
 skills: [security-review-gate]
 ---
