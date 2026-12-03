@@ -5,6 +5,7 @@ description: >-
   brief's owns section, escalates after 2 failed attempts, and hands off
   verifiable evidence to @verifier.
 tools: [read_file, view_file, edit_file, write_file, grep_search, find_by_name, run_command]
+model: pro
 commandExecutionPolicy: sandbox
 skills: [autonomous-task-loop, self-verification-gate]
 ---
