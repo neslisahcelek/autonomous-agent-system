@@ -51,7 +51,11 @@ def list_available_stacks() -> list[str]:
     )
 
 
-def _convert_agent_to_copilot_md(agent_text: str) -> str:
+def _convert_agent_to_copilot_md(
+    agent_text: str,
+    copilot_pro_model: str = "",
+    copilot_flash_model: str = "",
+) -> str:
     """Convert an Antigravity agent markdown file into a clean GitHub Copilot `.agent.md` file."""
     m = re.match(r"^---\r?\n([\s\S]*?)\r?\n---\r?\n?", agent_text)
     if not m:
@@ -61,6 +65,14 @@ def _convert_agent_to_copilot_md(agent_text: str) -> str:
 
     name_m = re.search(r"^name:\s*(.+)$", fm, re.MULTILINE)
     agent_name = name_m.group(1).strip().strip("'\"") if name_m else "agent"
+
+    model_m = re.search(r"^model:\s*(.+)$", fm, re.MULTILINE)
+    tier = model_m.group(1).strip().strip("'\"").lower() if model_m else ""
+    mapped_model = ""
+    if tier == "pro" and copilot_pro_model.strip():
+        mapped_model = copilot_pro_model.strip()
+    elif tier in ("flash", "flash_lite") and copilot_flash_model.strip():
+        mapped_model = copilot_flash_model.strip()
 
     desc_lines: list[str] = []
     fm_lines = fm.splitlines()
@@ -80,10 +92,12 @@ def _convert_agent_to_copilot_md(agent_text: str) -> str:
         break
     description = " ".join(p for p in desc_lines if p) or f"Autonomous {agent_name} role."
 
+    model_line = f"model: {mapped_model}\n" if mapped_model else ""
     header = (
         "---\n"
         f"name: {agent_name}\n"
         f"description: {json.dumps(description, ensure_ascii=True)}\n"
+        f"{model_line}"
         "---\n\n"
     )
     return header + body.lstrip("\r\n")
@@ -185,6 +199,8 @@ def bootstrap_project(
     with_copilot: bool | None = None,
     init_project: bool = False,
     remote_url: str = "",
+    copilot_pro_model: str = "",
+    copilot_flash_model: str = "",
 ) -> dict[str, Any]:
     """Install Antigravity (`.agents/`), GitHub Copilot (`.github/`), or both, plus `AGENTS.md` and `.agent-state/`."""
     if with_copilot is False:
@@ -277,7 +293,11 @@ def bootstrap_project(
             if enable_antigravity:
                 _copy_safe(agent_file, resolved_target / ".agents" / "agents" / agent_file.name)
             if enable_copilot:
-                copilot_md = _convert_agent_to_copilot_md(agent_file.read_text(encoding="utf-8"))
+                copilot_md = _convert_agent_to_copilot_md(
+                    agent_file.read_text(encoding="utf-8"),
+                    copilot_pro_model=copilot_pro_model,
+                    copilot_flash_model=copilot_flash_model,
+                )
                 _write_text_safe(
                     resolved_target / ".github" / "agents" / f"{agent_file.stem}.agent.md",
                     copilot_md,
@@ -373,6 +393,16 @@ def main(argv: list[str] | None = None) -> int:
         help="Shorthand for `--runtime antigravity` (skip generating `.github/` Copilot files)",
     )
     parser.add_argument(
+        "--copilot-pro-model",
+        default="",
+        help="Optional Copilot model name for `pro` roles (planner, verifier) in `.github/agents/*.agent.md`",
+    )
+    parser.add_argument(
+        "--copilot-flash-model",
+        default="",
+        help="Optional Copilot model name for `flash` roles (implementer, skill-curator) in `.github/agents/*.agent.md`",
+    )
+    parser.add_argument(
         "--force",
         action="store_true",
         help="Overwrite existing bootstrap files (default skips existing files)",
@@ -397,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
             runtime=runtime,
             init_project=args.init,
             remote_url=args.remote,
+            copilot_pro_model=args.copilot_pro_model,
+            copilot_flash_model=args.copilot_flash_model,
         )
     except Exception as exc:
         sys.stderr.write(f"Bootstrap error: {exc}\n")

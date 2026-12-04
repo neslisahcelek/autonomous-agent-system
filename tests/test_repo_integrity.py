@@ -283,6 +283,10 @@ class TestRepoIntegrity(unittest.TestCase):
                     "copilot",
                     "--stack",
                     "compose",
+                    "--copilot-pro-model",
+                    "claude-sonnet-4",
+                    "--copilot-flash-model",
+                    "gpt-4.1",
                 ],
                 capture_output=True,
                 text=True,
@@ -292,6 +296,8 @@ class TestRepoIntegrity(unittest.TestCase):
             self.assertFalse((target_cp / ".agents").exists())
             self.assertTrue((target_cp / ".github" / "copilot-instructions.md").is_file())
             self.assertTrue((target_cp / ".github" / "agents" / "implementer.agent.md").is_file())
+            self.assertIn("model: gpt-4.1", (target_cp / ".github" / "agents" / "implementer.agent.md").read_text(encoding="utf-8"))
+            self.assertIn("model: claude-sonnet-4", (target_cp / ".github" / "agents" / "verifier.agent.md").read_text(encoding="utf-8"))
             self.assertTrue((target_cp / ".github" / "skills" / "compose" / "SKILL.md").is_file())
             self.assertTrue((target_cp / ".github" / "skills" / "self-verification-gate" / "SKILL.md").is_file())
             self.assertTrue((target_cp / "AGENTS.md").is_file())
